@@ -46,4 +46,4 @@ The full vision is far too large for a 48-hour build. The first implementation m
 
 This repository currently contains the product brief and agent-facing project instructions. No product implementation or technology stack has been selected yet.
 
-See [`AGENTS.md`](AGENTS.md) and [`docs/`](docs/).
+See [`AGENTS.md`](AGENTS.md), the [product brief](docs/PRODUCT_BRIEF.md), [work plan](docs/WORK_PLAN.md), and [architecture skeleton](docs/ARCHITECTURE_SKELETON.md). The source, tests, and demo folders currently contain implementation guidance only; no stack or MVP has been approved yet.
