@@ -1,0 +1,5 @@
+"""MCP adapter: the same tool registry the internal agent uses, for external agents."""
+
+from .server import build_server
+
+__all__ = ["build_server"]

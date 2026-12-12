@@ -1,0 +1,528 @@
+"""The single tool registry. The internal agent and the MCP server expose these same functions.
+
+Python here fetches, stores, calculates and validates. It never decides what is relevant.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from hashlib import sha256
+from pathlib import Path
+from typing import Any, Callable, Iterable, Literal
+from urllib.parse import urlparse
+
+from marketforge.analysis import calculate_business_impact as _impact
+from marketforge.domain import (
+    AgentAnalysis, BusinessImpact, BusinessProfile, Evidence, InvalidInput, NoData, NotFound, ScanResult, SourceError,
+)
+from marketforge.domain.agent_models import (
+    AnalysisDraft, AnalysisList, AnalysisSummary, CandidateList, CandidateView, ChangeReport, EntityType, EvidenceReport,
+    EvidenceView, Level, PageReading, PriceHistory, PricePoint, PriceScenario, PriceScenarioInput, PriceScenarioReport,
+    Relevance, RelevanceAssessment, RunList, RunReport, SearchHit, SearchOutcome, Watchlist, WatchlistItem, WatchlistProposal,
+)
+from marketforge.sources.base import SourceConnector
+from marketforge.storage import Repository
+from marketforge.workflows.compare import compare_with_baseline
+from marketforge.workflows.scan import run_market_scan as _scan
+
+from .grounding import numbers_in_data, ungrounded_numbers
+from .state import AgentState, new_id, now_utc
+
+ConnectorFactory = Callable[[Repository], SourceConnector]
+NOT_COMPETITORS = {"article", "news", "aggregator", "ad", "reviews", "price_list"}
+PAGE_TEXT_LIMIT = 4000
+
+
+def _host(url: str) -> str:
+    return (urlparse(url).hostname or "").removeprefix("www.")
+
+
+@dataclass
+class RunSession:
+    """What one run has spent and what it has actually seen."""
+
+    run_id: str
+    max_searches: int | None = None
+    max_pages: int | None = None
+    searches: int = 0
+    pages: int = 0
+    proposal_id: str | None = None
+    compared_snapshot: str | None = None
+    seen_evidence: set[str] = field(default_factory=set)
+    read_evidence: set[str] = field(default_factory=set)
+    numbers: set[float] = field(default_factory=set)
+    numbers_by_ref: dict[str, set[float]] = field(default_factory=dict)  # what each single source says
+    profile_numbers: set[float] = field(default_factory=set)
+    queries: set[str] = field(default_factory=set)
+
+    def absorb(self, data: Any) -> None:
+        self.numbers |= numbers_in_data(data)
+        self._collect_refs(data)
+        self._link_numbers(data)
+        if isinstance(data, dict) and "unit_cost" in data and "goals" in data:
+            self.profile_numbers = numbers_in_data(data)
+
+    def _link_numbers(self, data: Any) -> None:
+        """Tie numbers to their own source. A median over many sources belongs to none of them."""
+        if isinstance(data, dict):
+            refs = [data["evidence_id"]] if isinstance(data.get("evidence_id"), str) else data.get("evidence_refs") if "entity_id" in data else None
+            for ref in refs or []:
+                self.numbers_by_ref.setdefault(ref, set()).update(numbers_in_data(data))
+            for value in data.values():
+                self._link_numbers(value)
+        elif isinstance(data, list):
+            for item in data:
+                self._link_numbers(item)
+
+    def _collect_refs(self, data: Any) -> None:
+        if isinstance(data, dict):
+            for key, value in data.items():
+                if key in {"evidence_id", "evidence_ref"} and isinstance(value, str):
+                    self.seen_evidence.add(value)
+                elif key == "evidence_refs" and isinstance(value, list):
+                    self.seen_evidence.update(str(item) for item in value)
+                else:
+                    self._collect_refs(value)
+        elif isinstance(data, list):
+            for item in data:
+                self._collect_refs(item)
+
+
+class MarketToolbox:
+    def __init__(self, db_path: str | Path, connector_factory: ConnectorFactory, session: RunSession, *, state: AgentState | None = None) -> None:
+        self.db_path = Path(db_path)
+        self.connector_factory = connector_factory
+        self.session = session
+        self.state = state or AgentState(db_path)
+
+    def _repo(self) -> "_OpenRepository":
+        return _OpenRepository(self.db_path)
+
+    @staticmethod
+    def _profile(repo: Repository) -> BusinessProfile:
+        profile = repo.get_business_profile()
+        if profile is None:
+            raise NoData("Сначала задайте профиль бизнеса")
+        return profile
+
+    # ---- reading the market ----
+
+    def get_business_profile(self) -> BusinessProfile:
+        """Business profile of the user: product, region, channels, goals, unit cost, current price."""
+        with self._repo() as repo:
+            return self._profile(repo)
+
+    def search_web(self, query: str, reason: str, limit: int = 8) -> SearchOutcome:
+        """Search the public web. Use several different queries; `site:domain product` searches one site.
+
+        Args:
+            query: Search query. Never include unit cost or other private business data.
+            reason: Why this query is the next useful step (shown to the user).
+            limit: Maximum number of results, 1-10.
+        """
+        query = " ".join(query.split())
+        if not query:
+            raise InvalidInput("Пустой поисковый запрос")
+        session = self.session
+        if query.lower() in session.queries:
+            raise InvalidInput("Этот запрос уже был в этом запуске: сформулируй другой")
+        if session.max_searches is not None and session.searches >= session.max_searches:
+            raise InvalidInput("Лимит поисков исчерпан: заверши работу с тем, что есть, и назови, чего не хватило")
+        with self._repo() as repo:
+            profile = self._profile(repo)
+            if profile.unit_cost and any(abs(value - profile.unit_cost) < 1e-9 for value in numbers_in_data(query)):
+                raise InvalidInput("В запросе себестоимость бизнеса: закрытые данные в поиск не отправляем")
+            session.searches += 1
+            session.queries.add(query.lower())
+            connector = self.connector_factory(repo)
+            found = connector.search(query, limit=min(max(1, limit), 10))
+            repo.save_candidates(found)
+            confirmed = {item.id for item in repo.list_watchlist()}
+            hits = []
+            for item in found:
+                evidence = Evidence(
+                    id=f"ev:search:{sha256((item.id + item.name + item.snippet).encode()).hexdigest()[:12]}", source_id=item.source_id,
+                    source_url=item.url, observed_at=item.observed_at, entity_id=item.id, quality="low",
+                    payload={"title": item.name, "snippet": item.snippet, "query": query, "collection_method": "search_result"},
+                )
+                repo.save_evidence(evidence)
+                hits.append(SearchHit(candidate_id=item.id, title=item.name, url=item.url, host=_host(item.url), snippet=item.snippet, evidence_id=evidence.id, on_watchlist=item.id in confirmed))
+        self.state.add_known_urls([item.url for item in found])
+        return SearchOutcome(
+            query=query, data_mode=connector.data_mode, hits=hits,
+            searches_left=None if session.max_searches is None else session.max_searches - session.searches,
+            limitations=["Выдача поисковика — это кандидаты, а не весь рынок."],
+        )
+
+    def read_page(self, url: str, reason: str) -> PageReading:
+        """Read one public page. Only URLs returned by search_web or linked from a page already read are allowed.
+
+        Args:
+            url: Exact URL from a search hit or from `links` of a page you read.
+            reason: What you expect to learn from this page (shown to the user).
+        """
+        session = self.session
+        if not self.state.is_known_url(url):
+            raise InvalidInput("Этот URL не из поиска и не со страниц, которые уже прочитаны: открыть его нельзя")
+        if session.max_pages is not None and session.pages >= session.max_pages:
+            raise InvalidInput("Лимит чтения страниц исчерпан: заверши работу с тем, что есть, и назови, чего не хватило")
+        session.pages += 1
+        left = None if session.max_pages is None else session.max_pages - session.pages
+        with self._repo() as repo:
+            connector = self.connector_factory(repo)
+            try:
+                page = connector.fetch_page(url)
+            except SourceError as exc:
+                return PageReading(url=url, status="blocked", data_mode=connector.data_mode, pages_left=left, limitations=[str(exc), "Содержимое страницы неизвестно. Не делай выводов о нём."])
+            owner = next((item.id for item in repo.list_candidates() if item.url == url), None) or f"host:{_host(url)}"
+            limitations = []
+            if page.price_source == "visible_text":
+                limitations.append("Цена — медиана цен в тексте страницы, а не цена конкретного товара; это слабое наблюдение.")
+            if "price" not in page.metrics:
+                limitations.append("Цена на странице не распознана.")
+            text = page.text[:PAGE_TEXT_LIMIT]
+            evidence = Evidence(
+                id=f"ev:page:{sha256((url + text + page.observed_at.isoformat()).encode()).hexdigest()[:12]}", source_id=connector.source_id,
+                source_url=url, observed_at=page.observed_at, entity_id=owner,
+                quality="low" if page.price_source == "visible_text" else "ok",
+                payload={"title": page.title, "url": url, "text_excerpt": text, "metrics": page.metrics, "price_source": page.price_source, "collection_method": "agent_page_read"},
+            )
+            repo.save_evidence(evidence)
+        links = page.links[:15]
+        self.state.add_known_urls(links)
+        session.read_evidence.add(evidence.id)
+        return PageReading(url=url, status="ok", title=page.title, untrusted_text=text, metrics=page.metrics, links=links, evidence_id=evidence.id, data_mode=connector.data_mode, pages_left=left, limitations=limitations)
+
+    # ---- judging candidates ----
+
+    def validate_candidate_relevance(
+        self, candidate_id: str, relevant: Relevance, entity_type: EntityType, business_name: str, reason: str,
+        confidence: Level, evidence_refs: list[str], same_business_as: str | None = None, limitations: list[str] | None = None,
+    ) -> RelevanceAssessment:
+        """Record your judgement of one candidate. This is your opinion, stored separately from market facts.
+
+        Args:
+            candidate_id: Candidate id from search_web.
+            relevant: yes = sells a similar product to the same audience; no; uncertain = may be a competitor.
+            entity_type: What this page is.
+            business_name: Name of the business behind the page.
+            reason: Why, in one or two sentences.
+            confidence: high is allowed only after you read a page of this candidate.
+            evidence_refs: Evidence ids you relied on.
+            same_business_as: candidate_id of another candidate if both belong to one business.
+            limitations: What you could not check.
+        """
+        with self._repo() as repo:
+            known = {item.id: item for item in repo.list_candidates()}
+            if candidate_id not in known:
+                raise NotFound(f"Кандидат {candidate_id} не найден: используй candidate_id из search_web")
+            if same_business_as == candidate_id:
+                same_business_as = None
+            if same_business_as is not None and same_business_as not in known:
+                raise NotFound(f"same_business_as={same_business_as}: такого кандидата нет")
+            self._require_evidence(repo, evidence_refs)
+            if relevant == "yes" and entity_type in NOT_COMPETITORS:
+                raise InvalidInput(f"entity_type={entity_type} сам не продаёт товар: relevant=yes невозможно")
+            if confidence == "high" and relevant != "no":
+                host = _host(known[candidate_id].url)
+                read = [item for item in repo.get_evidence(evidence_refs) if item.payload.get("collection_method") == "agent_page_read" and _host(item.source_url or "") == host]
+                if not read:
+                    raise InvalidInput("confidence=high можно ставить только со ссылкой на прочитанную страницу этого кандидата (read_page)")
+        item = RelevanceAssessment(
+            candidate_id=candidate_id, relevant=relevant, entity_type=entity_type, business_name=business_name, same_business_as=same_business_as,
+            reason=reason, confidence=confidence, evidence_refs=evidence_refs, limitations=limitations or [],
+        )
+        self.state.save_assessment(self.session.run_id, item)
+        return item
+
+    def list_candidates(self) -> CandidateList:
+        """All known candidates with their status and the stored relevance judgement."""
+        judged = self.state.assessments()
+        with self._repo() as repo:
+            return CandidateList(candidates=[CandidateView(candidate_id=item.id, title=item.name, url=item.url, status=item.status, assessment=judged.get(item.id)) for item in repo.list_candidates()])
+
+    def propose_watchlist(self, candidate_ids: list[str], reason: str) -> WatchlistProposal:
+        """Propose competitors to monitor. This does NOT change the watchlist: a human confirms the proposal.
+
+        Args:
+            candidate_ids: Candidates judged as yes or uncertain, one per business.
+            reason: Why this set is useful for the user's goals.
+        """
+        ids = list(dict.fromkeys(candidate_ids))
+        if not ids:
+            raise InvalidInput("Список пуст: предлагать нечего")
+        judged = self.state.assessments()
+        with self._repo() as repo:
+            known = {item.id: item for item in repo.list_candidates()}
+        hosts: dict[str, str] = {}
+        for item_id in ids:
+            if item_id not in known:
+                raise NotFound(f"Кандидат {item_id} не найден")
+            verdict = judged.get(item_id)
+            if verdict is None:
+                raise InvalidInput(f"{item_id}: сначала оцени кандидата через validate_candidate_relevance")
+            if verdict.relevant == "no":
+                raise InvalidInput(f"{item_id} оценён как нерелевантный: убери его из предложения")
+            if verdict.same_business_as in ids:
+                raise InvalidInput(f"{item_id} и {verdict.same_business_as} — один бизнес: оставь одного")
+            host = _host(known[item_id].url)
+            if verdict.entity_type != "marketplace_listing" and host in hosts:
+                raise InvalidInput(f"{item_id} и {hosts[host]} с одного сайта {host}: оставь одного")
+            hosts[host] = item_id
+        for old in self.state.list_proposals("pending"):
+            if old.run_id == self.session.run_id:
+                self.state.save_proposal(old.model_copy(update={"status": "rejected", "decided_at": now_utc()}))
+        proposal_id = new_id("proposal")
+        proposal = self.state.save_proposal(WatchlistProposal(
+            id=proposal_id, run_id=self.session.run_id, candidate_ids=ids, reason=reason, created_at=now_utc(),
+            how_to_confirm=f"Решает человек: marketforge-agent confirm {proposal_id}",
+        ))
+        self.session.proposal_id = proposal.id
+        return proposal
+
+    # ---- monitoring ----
+
+    def get_watchlist(self) -> Watchlist:
+        """Competitors confirmed by the human."""
+        with self._repo() as repo:
+            return Watchlist(items=[WatchlistItem(entity_id=item.id, name=item.name, url=item.url, confirmed_at=item.confirmed_at) for item in repo.list_watchlist()])
+
+    def run_market_scan(self, reason: str) -> ScanResult:
+        """Observe every confirmed competitor now and store a timestamped snapshot.
+
+        Args:
+            reason: Why a new snapshot is needed now.
+        """
+        with self._repo() as repo:
+            return _scan(repo, self.connector_factory(repo))
+
+    def get_changes(self, threshold_pct: float = 5.0) -> ChangeReport:
+        """Changes since the last snapshot that was already analysed (or since the previous snapshot).
+
+        Args:
+            threshold_pct: Ignore changes smaller than this percentage.
+        """
+        if not 0 < threshold_pct <= 100:
+            raise InvalidInput("threshold_pct должен быть от 0 до 100")
+        with self._repo() as repo:
+            report = compare_with_baseline(repo, threshold_pct, self.state.reviewed_snapshots())
+            self.session.compared_snapshot = repo.list_snapshots()[-1].id
+        return report
+
+    def get_price_history(self, entity_id: str) -> PriceHistory:
+        """Stored price, rating and review count of one competitor over time.
+
+        Args:
+            entity_id: entity_id from get_watchlist or get_changes.
+        """
+        with self._repo() as repo:
+            snapshots = repo.list_snapshots()
+        mode = snapshots[-1].data_mode if snapshots else "live"
+        rows = [item for snapshot in snapshots if snapshot.data_mode == mode for item in snapshot.observations if item.entity_id == entity_id]
+        if not rows:
+            raise NoData(f"Нет наблюдений для {entity_id}")
+        return PriceHistory(entity_id=entity_id, entity_name=rows[-1].entity_name, data_mode=mode, points=[PricePoint(observed_at=item.observed_at, price=item.price, rating=item.rating, review_count=item.review_count, evidence_id=item.evidence_id) for item in rows])
+
+    def calculate_business_impact(self) -> BusinessImpact:
+        """Median observed competitor price and the user's unit margin at the current and median price."""
+        with self._repo() as repo:
+            profile = self._profile(repo)
+            snapshots = repo.list_snapshots()
+        if not snapshots:
+            raise NoData("Нет наблюдений: сначала нужен срез рынка (run_market_scan)")
+        priced = [item for item in snapshots[-1].observations if item.price is not None]
+        return _impact(profile, [item.price for item in priced], [item.evidence_id for item in priced])
+
+    def calculate_price_scenarios(self, scenarios: list[PriceScenarioInput]) -> PriceScenarioReport:
+        """Margin at given prices and the unit sales growth needed to keep the same gross profit.
+
+        Args:
+            scenarios: Prices to test, for example a competitor's new price.
+        """
+        if not 1 <= len(scenarios) <= 6:
+            raise InvalidInput("Нужно от 1 до 6 сценариев")
+        with self._repo() as repo:
+            profile = self._profile(repo)
+        if profile.unit_cost is None:
+            raise NoData("В профиле нет себестоимости: маржу посчитать нельзя")
+        cost, current = profile.unit_cost, profile.current_price
+        base_margin = current - cost if current else None
+        rows = []
+        for item in scenarios:
+            margin = item.price - cost
+            pct = margin / item.price * 100
+            volume = (base_margin / margin - 1) * 100 if base_margin and margin > 0 else None
+            rows.append(PriceScenario(
+                label=item.label, price=item.price, unit_margin=round(margin, 2), margin_pct=round(pct, 2),
+                margin_change_pp=round(pct - base_margin / current * 100, 2) if base_margin is not None and current else None,
+                required_volume_change_pct=round(volume, 1) if volume is not None else None,
+            ))
+        return PriceScenarioReport(
+            unit_cost=cost, current_price=current, scenarios=rows,
+            method="маржа = цена − себестоимость; нужный рост продаж = текущая маржа / новая маржа − 1",
+            assumptions=["Учтена только себестоимость единицы: без рекламы, комиссий, возвратов и постоянных расходов.", "Реакция спроса неизвестна: показан нужный рост продаж, а не прогноз."],
+        )
+
+    def get_evidence(self, evidence_ids: list[str]) -> EvidenceReport:
+        """Source, time and observed content behind evidence ids.
+
+        Args:
+            evidence_ids: Ids returned by other tools, up to 10.
+        """
+        if not 1 <= len(evidence_ids) <= 10:
+            raise InvalidInput("Можно запросить от 1 до 10 evidence")
+        with self._repo() as repo:
+            self._require_evidence(repo, evidence_ids)
+            found = repo.get_evidence(evidence_ids)
+        self.session.seen_evidence.update(item.id for item in found)
+        return EvidenceReport(evidence=[EvidenceView(**item.model_dump()) for item in found])
+
+    # ---- past work ----
+
+    def list_analyses(self, limit: int = 10) -> AnalysisList:
+        """Earlier analyses, newest first."""
+        with self._repo() as repo:
+            rows = repo.list_analyses(limit)
+        return AnalysisList(analyses=[AnalysisSummary(id=item.id, title=item.title, created_at=item.created_at, provider=item.provider, run_mode=item.run_mode, data_mode=item.data_mode) for item in rows])
+
+    def get_analysis(self, analysis_id: str) -> AgentAnalysis:
+        """One earlier analysis in full."""
+        with self._repo() as repo:
+            for item in repo.list_analyses(10_000):
+                if item.id == analysis_id:
+                    return item
+        raise NotFound(f"Анализ {analysis_id} не найден")
+
+    def save_analysis(self, question: str, draft: AnalysisDraft) -> AgentAnalysis:
+        """Store your own analysis in the shared market memory. Rejected if evidence or numbers are not from tools.
+
+        Args:
+            question: The question this analysis answers.
+            draft: Facts, calculations, hypotheses and next actions with evidence_refs.
+        """
+        return self.store_analysis(draft, question=question, provider="external-agent")
+
+    def list_agent_runs(self, limit: int = 10) -> RunList:
+        """Journal of agent runs: trigger, status, provider, budget used, errors."""
+        return RunList(runs=self.state.list_runs(limit))
+
+    def get_agent_run(self, run_id: str) -> RunReport:
+        """One agent run with every step: tool, reason, result."""
+        return RunReport(run=self.state.get_run(run_id), steps=self.state.list_steps(run_id))
+
+    # ---- validation shared by the internal agent and save_analysis ----
+
+    @staticmethod
+    def _require_evidence(repo: Repository, refs: Iterable[str]) -> None:
+        refs = list(refs)
+        missing = set(refs) - {item.id for item in repo.get_evidence(refs)}
+        if not refs or missing:
+            raise InvalidInput(f"Нет такого evidence: {', '.join(sorted(missing)) or 'список пуст'}. Бери id только из ответов инструментов")
+
+    def check_draft(self, draft: AnalysisDraft) -> None:
+        """Raise InvalidInput when a claim has unknown evidence or a number no tool returned."""
+        if draft.enough_evidence and not draft.facts:
+            raise InvalidInput("enough_evidence=true, но фактов нет")
+        refs = [ref for group in (draft.facts, draft.calculations, draft.hypotheses) for claim in group for ref in claim.evidence_refs]
+        if refs:
+            with self._repo() as repo:
+                self._require_evidence(repo, refs)
+        unseen = set(refs) - self.session.seen_evidence
+        if unseen:
+            raise InvalidInput(f"Эти evidence не открывались в этом запуске: {', '.join(sorted(unseen))}")
+        bad = ungrounded_numbers([draft.title, *(claim.text for claim in draft.calculations)], self.session.numbers)
+        if bad:
+            raise InvalidInput(f"Этих чисел не возвращал ни один инструмент: {', '.join(bad)}. Убери их или получи через инструмент расчёта")
+        for claim in draft.facts:
+            with self._repo() as repo:
+                known = set().union(self.session.profile_numbers, *(numbers_in_data(item.payload) for item in repo.get_evidence(claim.evidence_refs)))
+            known |= set().union(*(self.session.numbers_by_ref.get(ref, set()) for ref in claim.evidence_refs))
+            bad = ungrounded_numbers([claim.text], known)
+            if bad:
+                raise InvalidInput(f"Факт «{claim.text[:120]}»: чисел {', '.join(bad)} нет в его evidence_refs. Проверь, не перепутан ли конкурент; расчёты перенеси в calculations")
+
+    def store_analysis(self, draft: AnalysisDraft, *, question: str, provider: str) -> AgentAnalysis:
+        self.check_draft(draft)
+        refs = list(dict.fromkeys(ref for group in (draft.facts, draft.calculations, draft.hypotheses) for claim in group for ref in claim.evidence_refs))
+        if not refs:
+            raise NoData("Анализ без evidence не сохраняется")
+
+        russian = re.search("[а-яё]", draft.title + draft.recommendation, re.I) is not None
+        sure, check, when = ("уверенность", "проверить", "если") if russian else ("confidence", "to check", "if")
+
+        def condition(text: str) -> str:
+            return re.sub(r"^(если|if)\s+", "", text.strip(), flags=re.I)
+
+        def cite(text: str, items: list[str]) -> str:
+            return f"{text} [{', '.join(items)}]"
+
+        with self._repo() as repo:
+            # The least trustworthy source decides the label of the whole analysis.
+            synthetic = any(item.payload.get("collection_method") in {"synthetic_market", "synthetic_demo"} or item.source_id in {"simulated-market", "marketforge-demo"} for item in repo.get_evidence(refs))
+            analysis = AgentAnalysis(
+                id=new_id("analysis"), title=draft.title, question=question, data_mode="synthetic" if synthetic else "live",
+                facts=[cite(item.text, item.evidence_refs) for item in draft.facts],
+                calculations=[cite(item.text, item.evidence_refs) for item in draft.calculations],
+                hypotheses=[cite(f"{item.text} ({sure}: {item.confidence}; {check}: {item.how_to_check})", item.evidence_refs) for item in draft.hypotheses],
+                recommendation=draft.recommendation, next_actions=[f"{item.action} — {when} {condition(item.condition)}" for item in draft.next_actions],
+                assumptions=draft.assumptions, unknowns=draft.unknowns, evidence_refs=refs, provider=provider, run_mode="agent",
+                run_id=self.session.run_id, significant_change=draft.significant_change, created_at=now_utc(),
+            )
+            repo.save_analysis(analysis)
+        if self.session.compared_snapshot:
+            self.state.mark_reviewed(self.session.compared_snapshot)
+        return analysis
+
+
+class _OpenRepository:
+    """One Repository per tool call: SQLite connections must not cross worker threads."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    def __enter__(self) -> Repository:
+        self._repo = Repository(self._path)
+        return self._repo
+
+    def __exit__(self, *_: object) -> None:
+        self._repo.close()
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    handler: Callable[..., Any]
+    cost: Literal["local", "network"]
+    risk: Literal["read", "writes_agent_state", "writes_market_history"]
+    used_by: frozenset[str]  # "research", "monitor", "mcp"
+
+    @property
+    def description(self) -> str:
+        return (self.handler.__doc__ or self.name).strip()
+
+
+def tool_registry(box: MarketToolbox) -> list[ToolSpec]:
+    def spec(handler, cost, risk, used_by) -> ToolSpec:
+        return ToolSpec(handler.__name__, handler, cost, risk, frozenset(used_by.split()))
+
+    return [
+        spec(box.get_business_profile, "local", "read", "research monitor mcp"),
+        spec(box.search_web, "network", "writes_agent_state", "research monitor mcp"),
+        spec(box.read_page, "network", "writes_agent_state", "research monitor mcp"),
+        spec(box.validate_candidate_relevance, "local", "writes_agent_state", "research mcp"),
+        spec(box.list_candidates, "local", "read", "research mcp"),
+        spec(box.propose_watchlist, "local", "writes_agent_state", "research mcp"),
+        spec(box.get_watchlist, "local", "read", "research monitor mcp"),
+        spec(box.run_market_scan, "network", "writes_market_history", "mcp"),
+        spec(box.get_changes, "local", "read", "monitor mcp"),
+        spec(box.get_price_history, "local", "read", "monitor mcp"),
+        spec(box.calculate_business_impact, "local", "read", "monitor mcp"),
+        spec(box.calculate_price_scenarios, "local", "read", "monitor mcp"),
+        spec(box.get_evidence, "local", "read", "monitor mcp"),
+        spec(box.list_analyses, "local", "read", "monitor mcp"),
+        spec(box.get_analysis, "local", "read", "mcp"),
+        spec(box.save_analysis, "local", "writes_agent_state", "mcp"),
+        spec(box.list_agent_runs, "local", "read", "mcp"),
+        spec(box.get_agent_run, "local", "read", "mcp"),
+    ]
