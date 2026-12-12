@@ -44,37 +44,103 @@ The full vision is far too large for a 48-hour build. The first implementation m
 
 ## Current implementation (hackathon MVP)
 
-Implemented as a narrow vertical slice: business profile → public-web candidate discovery → explicit user selection → local watchlist → live scan/snapshot/evidence → business analysis. Search currently uses DuckDuckGo Lite HTML and extracts public result titles, URLs, snippets; individual sites may block direct access, in which case a current matching search snippet can be stored with an explicit low-quality limitation. This is a small experimental connector, not marketplace-wide coverage or a guaranteed source.
+MarketForge is an LLM agent that researches a market. The agent decides what to search, which pages to read, who is a real competitor and what a change means. Python gives it tools that fetch, store, calculate and check. A human approves the list of competitors.
 
-- Python 3.11+, `uv`, Pydantic, SQLite; CLI is the current interface.
-- Rule-based analysis works without credentials. Optional OpenAI-compatible ranking/synthesis reads `MARKETFORGE_API_KEY`, `MARKETFORGE_BASE_URL`, and `MARKETFORGE_MODEL` from the environment. The provider adapter is implemented but a real credentialed provider call has not been verified in this repository session.
-- The user explicitly chooses candidate IDs before they are added to the watchlist.
-- Local data defaults to `data/marketforge.sqlite` (gitignored). Do not put API keys or real customer data in the repository.
-- UI, MCP server, scheduled monitoring, investor mode, sentiment analysis, and multi-marketplace integrations are not implemented in this slice.
+```text
+business profile -> agent searches, reads, judges -> human confirms the watchlist
+   -> scheduled snapshot -> changes since the last analysed snapshot -> agent explains, with evidence
+```
 
-### Run
+What works now:
+
+- **Research:** several different queries, page reading, a recorded judgement with a reason for every candidate, duplicates of one business merged.
+- **Monitoring:** timestamped snapshots, price, rating and review changes, margin scenarios, an analysis that separates facts, calculations, hypotheses and unknowns.
+- **Checks on the agent:** every claim needs evidence returned by a tool. A number in the title, facts or calculations that no tool returned is rejected.
+- **Journal:** every step with its reason and result, the model used, the budget spent, the final status.
+- **Schedule:** Windows Task Scheduler or cron, with a lock, a timeout, retries, notifications and a dry run.
+- **MCP server:** the same 18 tools for any external agent, over stdio or HTTP.
+
+What does not: there is no marketplace API integration, sales estimate, market-wide coverage or sentiment analysis. Some large shops refuse automated requests; MarketForge reports that and does not work around it. The product UI is developed separately.
+
+### Install
+
+Python 3.11+ and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync --extra test
 uv run pytest -q
-uv run python -m marketforge.cli --help
-uv run python -m marketforge.cli --db data/marketforge.sqlite
+cp .env.example .env   # set MARKETFORGE_MODEL and the key of your provider
 ```
 
-For a deterministic offline demo, use the dedicated runner and an isolated database. The fixture is explicitly synthetic and shows a scripted price change on the second scan:
+The model is one line: `anthropic:<model>`, `openai:<model>`, `google:<model>`, `ollama:<model>` (local, no key), or any OpenAI-compatible endpoint through `MARKETFORGE_BASE_URL`. Reports are in Russian by default; set `MARKETFORGE_LANGUAGE=English` to change that.
+
+### Three modes, never mixed
+
+| Mode | How to start | What it is |
+|---|---|---|
+| Live agent | `marketforge-agent --env-file .env ...` | LLM and public web pages |
+| Synthetic market | add `--source simulated` | the same agent and LLM on a fictional market; every result is marked `synthetic` |
+| No LLM | happens when the provider fails | the snapshot is kept, the run says `agent_unavailable`, no analysis is written |
+
+Live and synthetic data live in separate databases by default.
+
+### Try the agent
 
 ```bash
-uv run python demo/run_demo.py --db data/marketforge-demo.sqlite  # discovery; no watchlist change
-uv run python demo/run_demo.py --db data/marketforge-demo.sqlite  # confirm scripted demo watchlist + baseline snapshot
-uv run python demo/run_demo.py --db data/marketforge-demo.sqlite  # third run shows the scripted change
+uv run marketforge-agent --source simulated profile --name "Sever" --product "женская зимняя куртка" --niche "женская верхняя одежда" --unit-cost 3100 --current-price 6790 --goal "маржа не ниже 50%"
+uv run marketforge-agent --source simulated --env-file .env research
+uv run marketforge-agent --source simulated confirm <proposal id printed by research>
+uv run marketforge-agent --source simulated --env-file .env monitor   # first snapshot, the baseline
+uv run marketforge-agent --source simulated --env-file .env monitor   # now there are changes to explain
+uv run marketforge-agent --source simulated runs                      # journal
 ```
 
-First run prints candidate IDs and does not modify the watchlist. Inspect candidates, then rerun with explicit IDs, for example:
+Remove `--source simulated` to work with real public pages.
+
+### Run it on a schedule
 
 ```bash
-uv run python -m marketforge.cli --db data/marketforge.sqlite --select candidate:ID1,candidate:ID2
+uv run marketforge-agent --env-file .env job run --dry-run              # checks readiness, no network, no LLM
+uv run marketforge-agent --env-file .env schedule install --every 12    # prints the command, changes nothing
+uv run marketforge-agent --env-file .env schedule install --every 12 --apply
 ```
 
-The exact IDs must come from discovery output. The next run fetches observations, stores a timestamped snapshot, and prints an evidence-linked analysis. If the search endpoint or candidate pages are inaccessible, the CLI reports the source limitation rather than presenting a successful market analysis.
+### Connect your own AI agent (MCP)
 
-See [`AGENTS.md`](AGENTS.md), the [product brief](docs/PRODUCT_BRIEF.md), [work plan](docs/WORK_PLAN.md), [architecture skeleton](docs/ARCHITECTURE_SKELETON.md), and [MCP integration proposal](docs/MCP_INTEGRATION.md). The MCP document remains a team contract/proposal; the adapter is not shipped by this implementation.
+Your Claude, Cursor or any MCP client can use MarketForge as its market memory. Fill an empty database with the fictional market first, so there is something to ask about:
+
+```bash
+uv run marketforge-agent --source simulated seed-demo
+```
+
+Claude Desktop (`claude_desktop_config.json`) and other clients that start a local server:
+
+```json
+{
+  "mcpServers": {
+    "marketforge": {
+      "command": "uv",
+      "args": ["--directory", "/absolute/path/to/marketforge", "run", "marketforge-agent", "--source", "simulated", "mcp"]
+    }
+  }
+}
+```
+
+Over HTTP:
+
+```bash
+uv run marketforge-agent --source simulated mcp --http --port 8000
+claude mcp add --transport http marketforge http://127.0.0.1:8000/mcp   # Claude Code
+```
+
+Then ask: "What changed at my competitors and what should I do?"
+
+For a public address always add `--read-only`: it leaves 12 tools that cannot write or reach the network. Without it anyone who opens the address could write to your database. [`render.yaml`](render.yaml) describes such a server for Render. An external agent can propose a watchlist but cannot confirm it.
+
+### Earlier rule-based CLI
+
+`uv run python -m marketforge.cli` and `demo/run_demo.py` still work without an LLM. Their reports are templates marked `rule_based`, not agent analysis.
+
+Local data is stored in `data/` (gitignored). Do not put API keys or real customer data in the repository.
+
+See [`AGENTS.md`](AGENTS.md), the [product brief](docs/PRODUCT_BRIEF.md), [work plan](docs/WORK_PLAN.md), [architecture skeleton](docs/ARCHITECTURE_SKELETON.md), [MCP integration](docs/MCP_INTEGRATION.md) and, in Russian, [agent, MCP and UI integration answers](docs/ANSWERS_FROM_BARYCH_RU.md).
