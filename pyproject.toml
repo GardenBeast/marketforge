@@ -4,7 +4,11 @@ version = "0.1.0"
 description = "Evidence-grounded market research agent"
 requires-python = ">=3.11"
 dependencies = [
+  "mcp>=2.3,<3",
   "pydantic>=2.8,<3",
+  "pydantic-ai-slim[anthropic,google,mcp,openai]>=2.80,<3",
+  "python-dotenv>=1.0,<2",
+  "truststore>=0.10",
 ]
 
 [project.optional-dependencies]
@@ -12,6 +16,7 @@ test = ["pytest>=8.0,<9"]
 
 [project.scripts]
 marketforge = "marketforge.cli:main"
+marketforge-agent = "marketforge.agent_cli:main"
 
 [build-system]
 requires = ["setuptools>=69"]
@@ -19,8 +24,11 @@ build-backend = "setuptools.build_meta"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
 addopts = "-ra"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"marketforge.agent" = ["skill/*.md"]

@@ -16,3 +16,7 @@ class NoData(MarketForgeError):
 
 class SourceError(MarketForgeError):
     pass
+
+
+class AgentUnavailable(MarketForgeError):
+    """The LLM agent could not run. Callers must report this, never replace it with template text."""

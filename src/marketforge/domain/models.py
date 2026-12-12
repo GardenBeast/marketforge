@@ -133,6 +133,11 @@ class AgentAnalysis(MFModel):
     unknowns: list[str]
     evidence_refs: list[str] = Field(min_length=1)
     provider: str = "rule-based"
+    # "agent": an LLM agent planned the steps and wrote this; "rule_based": template text, not an agent.
+    run_mode: Literal["agent", "rule_based"] = "rule_based"
+    run_id: str | None = None
+    significant_change: bool | None = None
+    next_actions: list[str] = Field(default_factory=list)
     created_at: datetime
 
     _aware = field_validator("created_at")(require_aware)

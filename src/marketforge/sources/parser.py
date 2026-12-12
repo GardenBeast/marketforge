@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from datetime import datetime, timezone
 from html.parser import HTMLParser
+from statistics import median
+from typing import NamedTuple
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from marketforge.domain import Candidate, SourceError
@@ -118,15 +121,34 @@ class _VisibleText(HTMLParser):
             self.parts.append(data)
 
 
+_PRICE = re.compile(r"(?<![\d.,])(\d{1,3}(?:[\s.]\d{3})+|\d{3,6})\s*(?:₽|руб(?:\.|лей)?)", re.I)
+
+
+def _visible_prices(text: str) -> list[float]:
+    """Prices in reading order. Of two adjacent prices ("25 990 ₽ 35 990 ₽") only the lower, current one counts."""
+    prices: list[float] = []
+    end = None
+    for match in _PRICE.finditer(text):
+        value = float(re.sub(r"[\s.]", "", match.group(1)))
+        if value <= 0:
+            continue
+        if end is not None and not text[end:match.start()].strip():
+            prices[-1] = min(prices[-1], value)
+        else:
+            prices.append(value)
+        end = match.end()
+    return prices
+
+
 def extract_market_metrics(text: str) -> dict[str, float | int]:
     """Extract only explicitly visible numeric hints; missing data stays missing."""
     visible = _VisibleText()
     visible.feed(text)
     compact = " ".join(" ".join(visible.parts).split())
     result: dict[str, float | int] = {}
-    price = re.search(r"(?<!\d)(\d{1,3}(?:[\s\u00a0]\d{3})+|\d{3,6})\s*(?:₽|руб(?:\.|лей)?)", compact, re.I)
-    if price:
-        result["price"] = float(price.group(1).replace(" ", "").replace("\u00a0", ""))
+    prices = _visible_prices(compact)
+    if prices:
+        result["price"] = prices[0]
     rating = re.search(r"(?:рейтинг|rating)\s*[:=-]?\s*([0-5](?:[.,]\d)?)", compact, re.I)
     if rating:
         result["rating"] = float(rating.group(1).replace(",", "."))
@@ -136,3 +158,122 @@ def extract_market_metrics(text: str) -> dict[str, float | int]:
         result["review_count"] = int(value.replace(" ", ""))
     return result
 
+
+class _PageParser(HTMLParser):
+    """One pass over a page: title, visible text, links and JSON-LD blocks."""
+
+    def __init__(self, base_url: str) -> None:
+        super().__init__()
+        self.base_url = base_url
+        self.title: list[str] = []
+        self.text: list[str] = []
+        self.links: list[str] = []
+        self.json_ld: list[str] = []
+        self._hidden = 0
+        self._in_title = False
+        self._in_json_ld = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attrs_map = dict(attrs)
+        if tag == "script" and "ld+json" in (attrs_map.get("type") or ""):
+            self._in_json_ld = True
+            self.json_ld.append("")
+        if tag in {"script", "style", "noscript", "svg", "template"}:
+            self._hidden += 1
+        elif tag == "title" and not self.title:
+            self._in_title = True
+        elif tag == "a" and attrs_map.get("href"):
+            self.links.append(urljoin(self.base_url, attrs_map["href"] or "").split("#")[0])
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script":
+            self._in_json_ld = False
+        if tag in {"script", "style", "noscript", "svg", "template"} and self._hidden:
+            self._hidden -= 1
+        elif tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_json_ld:
+            self.json_ld[-1] += data
+        elif self._in_title:
+            self.title.append(data)
+        elif not self._hidden and data.strip():
+            self.text.append(data)
+
+
+def _walk(node):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk(value)
+
+
+def _number(value) -> float | None:
+    try:
+        return float(str(value).replace(" ", "").replace(" ", "").replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _json_ld_metrics(blocks: list[str]) -> dict[str, float | int]:
+    prices: list[float] = []
+    result: dict[str, float | int] = {}
+    for block in blocks:
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        for node in _walk(data):
+            if str(node.get("priceCurrency") or "RUB").upper() not in {"RUB", "RUR"}:
+                continue
+            for key in ("price", "lowPrice"):
+                price = _number(node[key]) if node.get(key) not in (None, "") else None
+                if price and price > 0:
+                    prices.append(price)
+                    break
+            rating = _number(node.get("ratingValue")) if node.get("ratingValue") is not None else None
+            if rating is not None and 0 <= rating <= 5 and "rating" not in result:
+                result["rating"] = rating
+                count = _number(node.get("reviewCount") or node.get("ratingCount") or "")
+                if count is not None:
+                    result["review_count"] = int(count)
+    if prices:
+        result["price"] = float(median(prices))
+        result["price_samples"] = len(prices)
+    return result
+
+
+class ParsedPage(NamedTuple):
+    title: str
+    text: str
+    links: list[str]
+    metrics: dict[str, float | int]
+    price_source: str | None  # "json_ld" (structured) | "visible_text" (median of prices in the text, weak)
+
+
+def parse_page(html: str, url: str) -> ParsedPage:
+    parser = _PageParser(url)
+    parser.feed(html)
+    parser.close()
+    text = " ".join(" ".join(parser.text).split())
+    metrics = _json_ld_metrics(parser.json_ld)
+    price_source = "json_ld" if "price" in metrics else None
+    for key, value in extract_market_metrics(text).items():
+        if key not in metrics:
+            metrics[key] = value
+            if key == "price":
+                # The first number is often a delivery threshold; the median describes the page.
+                prices = _visible_prices(text)
+                metrics.update(price=float(median(prices)), price_samples=len(prices))
+                price_source = "visible_text"
+    host = (urlparse(url).hostname or "").removeprefix("www.")
+    links: list[str] = []
+    for link in parser.links:
+        link_host = (urlparse(link).hostname or "").removeprefix("www.")
+        if link_host == host and _safe_url(link) and link not in links and link != url:
+            links.append(link)
+    return ParsedPage(" ".join("".join(parser.title).split()), text, links, metrics, price_source)
