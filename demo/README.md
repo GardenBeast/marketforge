@@ -1,13 +1,5 @@
-# Demo skeleton (not yet implemented)
+# Demo status
 
-Keep the hackathon demonstration deterministic and runnable without private production credentials.
+The CLI can demonstrate the public-search workflow, but network-dependent results may vary or be blocked. For a repeatable offline demo, run the synthetic connector with `--no-network` and an isolated database as documented in the repository root `README.md`. The fixture uses fictional companies and a scripted price change; present it as a workflow demonstration, not evidence about a real market.
 
-Recommended demo contract:
-
-1. Load a clearly labeled synthetic or public sample product/business profile.
-2. Load two timestamped source snapshots from a fixture or permitted data source.
-3. Run the workflow and show a material change with before/after evidence.
-4. Show the business-context interpretation, with facts separated from assumptions.
-5. If MCP is implemented, query the same finding through an external MCP client.
-
-A fixture is not live market data. Label it clearly in the UI and presentation. Keep a no-network fallback so the demo survives source outages.
+MCP and UI demonstrations are not implemented yet.

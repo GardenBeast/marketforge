@@ -42,10 +42,39 @@ These differentiators must be validated against existing products before being p
 
 The full vision is far too large for a 48-hour build. The first implementation must be a narrow, reproducible vertical slice with a clearly stated data source, user, decision, and measurable demo outcome. Do not claim broad marketplace coverage, accurate sales estimates, collusion detection, or investment-grade conclusions unless those capabilities are actually implemented and supported by evidence.
 
-## Current status
+## Current implementation (hackathon MVP)
 
-This repository currently contains the product brief and agent-facing project instructions. No product implementation or technology stack has been selected yet.
+Implemented as a narrow vertical slice: business profile → public-web candidate discovery → explicit user selection → local watchlist → live scan/snapshot/evidence → business analysis. Search currently uses DuckDuckGo Lite HTML and extracts public result titles, URLs, snippets; individual sites may block direct access, in which case a current matching search snippet can be stored with an explicit low-quality limitation. This is a small experimental connector, not marketplace-wide coverage or a guaranteed source.
 
-See [`AGENTS.md`](AGENTS.md), the [product brief](docs/PRODUCT_BRIEF.md), [work plan](docs/WORK_PLAN.md), and [architecture skeleton](docs/ARCHITECTURE_SKELETON.md). The source, tests, and demo folders currently contain implementation guidance only; no stack or MVP has been approved yet.
+- Python 3.11+, `uv`, Pydantic, SQLite; CLI is the current interface.
+- Rule-based analysis works without credentials. Optional OpenAI-compatible ranking/synthesis reads `MARKETFORGE_API_KEY`, `MARKETFORGE_BASE_URL`, and `MARKETFORGE_MODEL` from the environment. The provider adapter is implemented but a real credentialed provider call has not been verified in this repository session.
+- The user explicitly chooses candidate IDs before they are added to the watchlist.
+- Local data defaults to `data/marketforge.sqlite` (gitignored). Do not put API keys or real customer data in the repository.
+- UI, MCP server, scheduled monitoring, investor mode, sentiment analysis, and multi-marketplace integrations are not implemented in this slice.
 
-Proposed integration between the core and the MCP adapter (stack, contract, plan; awaiting team approval): [`docs/MCP_INTEGRATION.md`](docs/MCP_INTEGRATION.md) and [`docs/contract/contract_v0_1.py`](docs/contract/contract_v0_1.py).
+### Run
+
+```bash
+uv sync --extra test
+uv run pytest -q
+uv run python -m marketforge.cli --help
+uv run python -m marketforge.cli --db data/marketforge.sqlite
+```
+
+For a deterministic offline demo, use the dedicated runner and an isolated database. The fixture is explicitly synthetic and shows a scripted price change on the second scan:
+
+```bash
+uv run python demo/run_demo.py --db data/marketforge-demo.sqlite  # discovery; no watchlist change
+uv run python demo/run_demo.py --db data/marketforge-demo.sqlite  # confirm scripted demo watchlist + baseline snapshot
+uv run python demo/run_demo.py --db data/marketforge-demo.sqlite  # third run shows the scripted change
+```
+
+First run prints candidate IDs and does not modify the watchlist. Inspect candidates, then rerun with explicit IDs, for example:
+
+```bash
+uv run python -m marketforge.cli --db data/marketforge.sqlite --select candidate:ID1,candidate:ID2
+```
+
+The exact IDs must come from discovery output. The next run fetches observations, stores a timestamped snapshot, and prints an evidence-linked analysis. If the search endpoint or candidate pages are inaccessible, the CLI reports the source limitation rather than presenting a successful market analysis.
+
+See [`AGENTS.md`](AGENTS.md), the [product brief](docs/PRODUCT_BRIEF.md), [work plan](docs/WORK_PLAN.md), [architecture skeleton](docs/ARCHITECTURE_SKELETON.md), and [MCP integration proposal](docs/MCP_INTEGRATION.md). The MCP document remains a team contract/proposal; the adapter is not shipped by this implementation.
