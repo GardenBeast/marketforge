@@ -2,7 +2,7 @@
 
 > Update, 2026-12-12, branch `feature/agent-orchestrator`: the LLM agent, MCP server and scheduler now exist; see [Agent, MCP and schedule](#agent-mcp-and-schedule-2026-12-12) at the end. The sections before it describe the earlier rule-based slice.
 
-Current branch: `docs/mcp-integration-contract`. No commits created; keep the friend's branch and shared changes intact.
+> The notes below are historical implementation records. Current work continues on `feature/agent-orchestrator`; no commits have been created.
 
 ## Completed vertical slice
 
@@ -53,3 +53,11 @@ Problems found by running it, each fixed with a regression test:
 Verified by running: 94 tests; clean installs on Python 3.11 and 3.13; a full research and monitoring cycle with a real local LLM on the fictional market; research on real public websites with the same LLM; an external agent (Claude Code) working through the MCP server over HTTP.
 
 Not verified: a cloud LLM provider inside the agent, `schtasks` on a real Windows machine, a public deployment.
+
+## Terminal workspace (2026-12-12)
+
+- `marketforge` starts the existing Textual workspace in **fullscreen mode** with the interactive command area, scrolling output, and profile/key forms. The separate scrolling-terminal prototype is unfinished and is not the installed entry point.
+- Startup displays a five-line ASCII M and saved business/model/source status. API key entry remains hidden.
+- The current `marketforge.exe` on PATH resolves to the editable install at `C:\Users\garde\.local\bin\marketforge.exe`.
+- Code tests: `uv run pytest -q` — 114 passed; `uv run python -m compileall -q src/marketforge` and `git diff --check` passed.
+- The installed command’s actual visual appearance has not been confirmed in the user’s terminal. An actual provider request was not made.

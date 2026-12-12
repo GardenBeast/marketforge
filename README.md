@@ -60,26 +60,31 @@ What works now:
 - **Schedule:** Windows Task Scheduler or cron, with a lock, a timeout, retries, notifications and a dry run.
 - **MCP server:** the same 18 tools for any external agent, over stdio or HTTP.
 
-What does not: there is no marketplace API integration, sales estimate, market-wide coverage or sentiment analysis. Some large shops refuse automated requests; MarketForge reports that and does not work around it. The product UI is developed separately.
+What does not: there is no marketplace API integration, sales estimate, market-wide coverage or sentiment analysis. Some large shops refuse automated requests; MarketForge reports that and does not work around it. The current `marketforge` command uses fullscreen Textual. A scrolling-terminal redesign is a separate unfinished experiment, not a supported interface yet.
 
-### Install
 
-Python 3.11+ and [`uv`](https://docs.astral.sh/uv/).
+## Install and launch
+
+Python 3.11+ and [`uv`](https://docs.astral.sh/uv/) are required. In a fresh checkout use:
 
 ```bash
 uv sync --extra test
 uv run pytest -q
-cp .env.example .env   # set MARKETFORGE_MODEL and the key of your provider
+uv tool install --editable .
 ```
 
-The model is one line: `anthropic:<model>`, `openai:<model>`, `google:<model>`, `ollama:<model>` (local, no key), or any OpenAI-compatible endpoint through `MARKETFORGE_BASE_URL`. Reports are in Russian by default; set `MARKETFORGE_LANGUAGE=English` to change that.
+Run `marketforge --source simulated` for a separate fictional-market database, or `marketforge` for live public-page research. Type `/help` in the app for workflows. `--db <path>` selects a custom database and disables source switching.
+
+The current app uses fullscreen Textual with a compact ASCII M header, saved business context, and interactive profile/key forms. API keys are entered hidden and stored in the OS credential manager; never commit credentials. The rolling-terminal experiment is unfinished and is not used by the `marketforge` command.
+
+`marketforge-agent` remains the headless agent CLI; `marketforge-cli` or `python -m marketforge.cli` remains the earlier rule-based CLI.
 
 ### Three modes, never mixed
 
 | Mode | How to start | What it is |
 |---|---|---|
-| Live agent | `marketforge-agent --env-file .env ...` | LLM and public web pages |
-| Synthetic market | add `--source simulated` | the same agent and LLM on a fictional market; every result is marked `synthetic` |
+| Live agent | `marketforge` | LLM and public web pages; choose the provider inside the app |
+| Synthetic market | `marketforge --source simulated` | the same agent and LLM on a fictional market; every result is marked `synthetic` |
 | No LLM | happens when the provider fails | the snapshot is kept, the run says `agent_unavailable`, no analysis is written |
 
 Live and synthetic data live in separate databases by default.
@@ -141,6 +146,6 @@ For a public address always add `--read-only`: it leaves 12 tools that cannot wr
 
 `uv run python -m marketforge.cli` and `demo/run_demo.py` still work without an LLM. Their reports are templates marked `rule_based`, not agent analysis.
 
-Local data is stored in `data/` (gitignored). Do not put API keys or real customer data in the repository.
+The terminal app stores SQLite data under the per-user application-data directory; the headless CLI defaults to `data/` (gitignored). Do not put API keys or real customer data in the repository.
 
 See [`AGENTS.md`](AGENTS.md), the [product brief](docs/PRODUCT_BRIEF.md), [work plan](docs/WORK_PLAN.md), [architecture skeleton](docs/ARCHITECTURE_SKELETON.md), [MCP integration](docs/MCP_INTEGRATION.md) and, in Russian, [agent, MCP and UI integration answers](docs/ANSWERS_FROM_BARYCH_RU.md).

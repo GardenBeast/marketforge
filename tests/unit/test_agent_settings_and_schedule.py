@@ -1,3 +1,5 @@
+import shlex
+import subprocess
 from pathlib import Path, PureWindowsPath
 
 import pytest
@@ -52,7 +54,9 @@ def test_windows_uses_task_scheduler():
     assert command.argv[8] == "6"
     path, text = command.script
     assert command.argv[-1] == f'"{path}"' and path.name == "marketforge_job.cmd"
-    assert '"/tmp/my data/m.sqlite"' in text and "job run --reports /tmp/r\n" in text
+    expected_db = subprocess.list2cmdline([str(Path("/tmp/my data/m.sqlite"))])
+    expected_reports = subprocess.list2cmdline([str(Path("/tmp/r"))])
+    assert expected_db in text and f"job run --reports {expected_reports}\n" in text
     assert str(path) in command.shown and text in command.shown
     assert _install(24, "win32").argv[5:9] == ["/SC", "DAILY", "/MO", "1"]
     assert remove_command("win32").argv[:2] == ["schtasks", "/Delete"]
@@ -77,7 +81,7 @@ def test_windows_task_command_fits_the_system_limit(tmp_path, monkeypatch):
 def test_cron_line_replaces_only_our_entry():
     line = _install(12, "linux").cron_line
     assert line.startswith("0 */12 * * * /venv/python -m marketforge.agent_cli") and line.endswith(CRON_MARK)
-    assert "'/tmp/my data/m.sqlite'" in line
+    assert shlex.quote(str(Path("/tmp/my data/m.sqlite"))) in line
     before = f"5 5 * * * backup\n0 */6 * * * old {CRON_MARK}\n"
     assert merged_crontab(before, line) == f"5 5 * * * backup\n{line}\n"
     assert merged_crontab(before, "") == "5 5 * * * backup\n"

@@ -30,7 +30,8 @@ def test_llm_backend_rejects_plain_http_remote_provider():
         OpenAICompatibleBackend(api_key="test", base_url="http://localhost.attacker.test/v1")
 
 
-def test_llm_backend_rejects_missing_api_key():
+def test_llm_backend_rejects_missing_api_key(monkeypatch):
+    monkeypatch.delenv("MARKETFORGE_API_KEY", raising=False)
     with pytest.raises(SourceError, match="MARKETFORGE_API_KEY"):
         OpenAICompatibleBackend(api_key="", base_url="https://api.example.test/v1")
 

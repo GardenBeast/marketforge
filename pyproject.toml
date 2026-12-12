@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Evidence-grounded market research agent"
 requires-python = ">=3.11"
 dependencies = [
+  "keyring>=25,<26",
   "mcp>=2.3,<3",
+  "prompt-toolkit>=3.0.48,<4",
+  "textual>=1.0,<2",
   "pydantic>=2.8,<3",
   "pydantic-ai-slim[anthropic,google,mcp,openai]>=2.80,<3",
   "python-dotenv>=1.0,<2",
@@ -15,7 +18,8 @@ dependencies = [
 test = ["pytest>=8.0,<9"]
 
 [project.scripts]
-marketforge = "marketforge.cli:main"
+marketforge = "marketforge.tui:main"
+marketforge-cli = "marketforge.cli:main"
 marketforge-agent = "marketforge.agent_cli:main"
 
 [build-system]
