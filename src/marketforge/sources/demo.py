@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from marketforge.domain import Candidate, Observation
+from marketforge.domain import Candidate, Observation, SourceError
 from marketforge.domain.models import DataMode
+from marketforge.sources.base import PageContent
 
 
 class DemoConnector:
@@ -57,3 +58,6 @@ class DemoConnector:
             evidence_id=evidence_id,
             raw_payload={"title": candidate.name, "url": candidate.url, "price": price, "rating": 4.6, "review_count": 812, "collection_method": "synthetic_demo", "notice": "Fictional fixture. Not live market data."},
         )
+
+    def fetch_page(self, url: str) -> PageContent:
+        raise SourceError("DemoConnector не умеет читать страницы; для агентного демо используй SimulatedMarketConnector")

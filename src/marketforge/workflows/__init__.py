@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 
 from marketforge.analysis import calculate_business_impact
 from marketforge.domain import AgentAnalysis, BusinessProfile, Change, Evidence, NoData
-from marketforge.detection import detect_changes
 from marketforge.intelligence.agent import AgentBackend, RuleBasedAgent
 from marketforge.sources.base import SourceConnector
 from marketforge.storage import Repository
+from .compare import compare_with_baseline
 from .discovery import confirm_watchlist, discover_competitors
 from .scan import run_market_scan
 
@@ -33,10 +33,10 @@ def scan(repository: Repository, connector: SourceConnector):
 
 
 def changes(repository: Repository, threshold: float = 5.0) -> list[Change]:
-    snapshots = repository.list_snapshots()
-    if len(snapshots) < 2:
+    report = compare_with_baseline(repository, threshold)
+    if not report.baseline_available:
         raise NoData("Нужно минимум два snapshot для сравнения")
-    return detect_changes(snapshots[-2].observations, snapshots[-1].observations, threshold)
+    return report.changes
 
 
 def analyze(repository: Repository, connector: SourceConnector, question: str, backend: AgentBackend | None = None) -> AgentAnalysis:
@@ -48,13 +48,13 @@ def analyze(repository: Repository, connector: SourceConnector, question: str, b
         scanned = scan(repository, connector)
         snapshots = [scanned.snapshot]
     current = snapshots[-1]
-    previous = snapshots[-2] if len(snapshots) >= 2 else None
     if not current.observations:
         raise NoData("Последний snapshot пуст: анализ рынка невозможен без наблюдений")
-    found_changes = detect_changes(previous.observations, current.observations) if previous else []
+    comparison = compare_with_baseline(repository)
+    found_changes = comparison.changes
     evidence_ids = list(dict.fromkeys([ref for item in found_changes for ref in item.evidence_refs] + [item.evidence_id for item in current.observations]))
     evidence = repository.get_evidence(evidence_ids)
     market_prices = [item.price for item in current.observations if item.price is not None]
     impact = calculate_business_impact(profile, market_prices, evidence_ids)
-    result = (backend or RuleBasedAgent()).analyze(question=question, profile=profile, changes=found_changes, impact=impact, evidence=evidence, baseline_available=previous is not None, data_mode=current.data_mode)
+    result = (backend or RuleBasedAgent()).analyze(question=question, profile=profile, changes=found_changes, impact=impact, evidence=evidence, baseline_available=comparison.baseline_available, data_mode=current.data_mode)
     return result

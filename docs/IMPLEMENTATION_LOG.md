@@ -1,5 +1,7 @@
 # Hackathon implementation log
 
+> Update, 2026-12-12, branch `feature/agent-orchestrator`: the LLM agent, MCP server and scheduler now exist; see [Agent, MCP and schedule](#agent-mcp-and-schedule-2026-12-12) at the end. The sections before it describe the earlier rule-based slice.
+
 Current branch: `docs/mcp-integration-contract`. No commits created; keep the friend's branch and shared changes intact.
 
 ## Completed vertical slice
@@ -32,3 +34,22 @@ Current branch: `docs/mcp-integration-contract`. No commits created; keep the fr
 5. UI and MCP work owned by the teammate is not present in this local implementation snapshot; contract parity/integration needs the teammate's code and a joint test.
 
 Do not claim the demo can always produce current observations or a live LLM answer. Before presenting, run the CLI against the exact query and machine/network to be used in the demo; if blocked, use an explicitly labeled fixture scenario rather than describing it as live.
+
+## Agent, MCP and schedule (2026-12-12)
+
+Added: `AgentOrchestrator` with one tool registry, agent journal and state, the agent skill, evidence and number checks, MCP server over stdio and HTTP, scheduled job for Windows Task Scheduler and cron, a fictional market with distractors, `marketforge-agent` CLI.
+
+Problems found by running it, each fixed with a regression test:
+
+- A snapshot taken while the LLM was down hid its price change from every later run. Comparison now starts from the last analysed snapshot.
+- A killed process left its run as `running` forever. Such runs are closed as `failed`.
+- Retries failed with HTTP 500 on local models whose chat template allows a system message only at the start (Qwen). Retry feedback is now sent in a form they accept.
+- The agent could put an invented number in an analysis title or a research summary. Both are checked now.
+
+- The agent gave one competitor the price of another. Numbers in a fact must now come from the sources that fact cites.
+- On live shops the first number on a page was a delivery threshold, and "25.000" was read as a price of 0. The median of visible prices is used now.
+- The Windows task command was longer than the 262 characters `schtasks` accepts. The task now starts a short script.
+
+Verified by running: 94 tests; clean installs on Python 3.11 and 3.13; a full research and monitoring cycle with a real local LLM on the fictional market; research on real public websites with the same LLM; an external agent (Claude Code) working through the MCP server over HTTP.
+
+Not verified: a cloud LLM provider inside the agent, `schtasks` on a real Windows machine, a public deployment.

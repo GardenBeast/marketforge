@@ -1,8 +1,10 @@
+from statistics import median as _median
+
 from marketforge.domain import BusinessImpact, BusinessProfile
 
 
 def calculate_business_impact(profile: BusinessProfile, market_prices: list[float], evidence_refs: list[str] | None = None) -> BusinessImpact:
-    median = sorted(market_prices)[len(market_prices) // 2] if market_prices else None
+    median = float(_median(market_prices)) if market_prices else None
     current_margin = None
     if profile.current_price is not None and profile.unit_cost is not None:
         current_margin = profile.current_price - profile.unit_cost

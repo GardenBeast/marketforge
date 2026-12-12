@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import ssl
 from datetime import datetime, timezone
 from hashlib import sha256
 from urllib.parse import quote_plus
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+
+import truststore
 
 from marketforge.domain import Candidate, Observation, SourceError
 from marketforge.domain.models import DataMode
-from marketforge.sources.parser import extract_market_metrics, parse_search_results
+from marketforge.sources.base import PageContent
+from marketforge.sources.parser import extract_market_metrics, parse_page, parse_search_results
 from marketforge.sources.security import validate_public_http_url
 
 
@@ -20,7 +24,19 @@ class _SafeRedirectHandler(HTTPRedirectHandler):
 
 def _safe_urlopen(request, timeout=10.0):
     validate_public_http_url(request.full_url)
-    return build_opener(_SafeRedirectHandler()).open(request, timeout=timeout)
+    # System trust store: bundled Python CAs miss roots that the OS already trusts.
+    context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    return build_opener(_SafeRedirectHandler(), HTTPSHandler(context=context)).open(request, timeout=timeout)
+
+
+MAX_PAGE_BYTES = 3_000_000
+
+
+def _read(response) -> bytes:
+    try:
+        return response.read(MAX_PAGE_BYTES)
+    except TypeError:  # simple test doubles expose read() without a size
+        return response.read()
 
 
 class PublicSearchConnector:
@@ -53,25 +69,39 @@ class PublicSearchConnector:
         request = Request(candidate.url, headers={"User-Agent": "MarketForge/0.1 (+public market research)"})
         try:
             with self.opener(request, timeout=self.timeout) as response:
-                body = response.read().decode("utf-8", errors="replace")
+                body = _read(response).decode("utf-8", errors="replace")
         except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
             return self._search_snippet_fallback(candidate, exc)
-        text = body[:10000]
-        metrics = extract_market_metrics(text)
-        evidence_id = f"ev:{sha256((candidate.id + text).encode()).hexdigest()[:16]}"
+        page = parse_page(body, candidate.url)
+        text, metrics = page.text, page.metrics
+        observed_at = datetime.now(timezone.utc)
+        evidence_id = f"ev:{sha256((candidate.id + text[:10000] + observed_at.isoformat()).encode()).hexdigest()[:16]}"
         return Observation(
             entity_id=candidate.id,
             entity_name=candidate.name,
             source_id=self.source_id,
             source_url=candidate.url,
-            observed_at=datetime.now(timezone.utc),
+            observed_at=observed_at,
             price=metrics.get("price"),
             rating=metrics.get("rating"),
             review_count=metrics.get("review_count"),
             snippet=text[:500],
             evidence_id=evidence_id,
-            raw_payload={"title": candidate.name, "url": candidate.url, "metrics": metrics, "html_excerpt": text[:500], "collection_method": "direct_page"},
+            raw_payload={"title": page.title or candidate.name, "url": candidate.url, "metrics": metrics, "price_source": page.price_source, "text_excerpt": text[:1500], "collection_method": "direct_page"},
         )
+
+    def fetch_page(self, url: str) -> PageContent:
+        """Read one page for the agent. A refusal is reported as is, never worked around."""
+        request = Request(url, headers={"User-Agent": "MarketForge/0.1 (+public market research)"})
+        try:
+            with self.opener(request, timeout=self.timeout) as response:
+                body = _read(response).decode("utf-8", errors="replace")
+        except HTTPError as exc:
+            raise SourceError(f"Сайт отказал в доступе: HTTP {exc.code}") from None
+        except (URLError, TimeoutError, OSError, ValueError) as exc:
+            raise SourceError(f"Страница недоступна: {type(exc).__name__}") from None
+        page = parse_page(body, url)
+        return PageContent(url=url, title=page.title, text=page.text, links=page.links, metrics=page.metrics, price_source=page.price_source, observed_at=datetime.now(timezone.utc))
 
     def _search_snippet_fallback(self, candidate: Candidate, direct_error: Exception) -> Observation:
         from urllib.parse import urlparse

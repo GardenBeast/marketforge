@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 
-from marketforge.domain import BusinessProfile, Candidate, Evidence, Observation, Snapshot
+from marketforge.domain import AgentAnalysis, BusinessProfile, Candidate, Evidence, Observation, Snapshot
 
 
 def _dt(value: str) -> datetime:
@@ -135,3 +135,8 @@ class Repository:
     def save_analysis(self, analysis) -> None:
         with self.connection:
             self.connection.execute("INSERT OR REPLACE INTO analyses(id,payload) VALUES(?,?)", (analysis.id, analysis.model_dump_json()))
+
+    def list_analyses(self, limit: int = 20) -> list[AgentAnalysis]:
+        rows = self.connection.execute("SELECT payload FROM analyses").fetchall()
+        items = [AgentAnalysis.model_validate_json(row["payload"]) for row in rows]
+        return sorted(items, key=lambda item: item.created_at, reverse=True)[:max(1, limit)]

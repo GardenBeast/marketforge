@@ -1,0 +1,16 @@
+# Public read-only MCP server with the fictional demo market (https://render.com/docs/blueprint-spec).
+# No secrets and no LLM here: the visitor's own agent does the thinking.
+# The free plan has no disk and sleeps when idle, so the demo data is written on every start.
+services:
+  - type: web
+    name: marketforge-mcp
+    runtime: python
+    plan: free
+    healthCheckPath: /
+    buildCommand: uv sync --frozen --no-dev
+    startCommand: >-
+      .venv/bin/marketforge-agent --db /tmp/marketforge-demo.sqlite --source simulated seed-demo &&
+      .venv/bin/marketforge-agent --db /tmp/marketforge-demo.sqlite --source simulated mcp --http --read-only --host 0.0.0.0
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5

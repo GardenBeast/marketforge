@@ -1,9 +1,17 @@
 # MarketForge implementation
 
-This package contains the current hackathon vertical slice. The public entry point is the `marketforge` CLI (or `python -m marketforge.cli`); reusable application workflows live in `workflows/`.
+Two entry points: `marketforge-agent` (the LLM agent, the product path) and `marketforge` (the earlier rule-based CLI).
 
-Implemented: business profile, DuckDuckGo Lite public search, candidate relevance ranking (lexical baseline with optional OpenAI-compatible LLM ranker), human-confirmed watchlist, live page/search-snippet observations, evidence and SQLite snapshots, change detection, transparent business-impact calculations, and rule-based or optional LLM analysis.
+| Package | Responsibility |
+|---|---|
+| `agent/` | `AgentOrchestrator` owns the decision loop, `tools.py` is the single tool registry, `state.py` keeps runs, steps, proposals and locks, `grounding.py` checks numbers, `skill/SKILL.md` holds the rules the agent follows |
+| `mcp/` | MCP server over the same registry; contains no market logic |
+| `scheduler/` | the scheduled job and the commands for Windows Task Scheduler and cron |
+| `sources/` | public web connector, fictional market for demos and tests, parsing, URL safety |
+| `storage/` | market history in SQLite: profile, watchlist, snapshots, evidence, analyses |
+| `workflows/`, `detection/`, `analysis/` | scan, comparison and calculations; deterministic, no LLM |
+| `intelligence/` | rule-based analysis and the simple provider adapter of the earlier CLI |
 
-Important limits: the public HTML connector is experimental; websites can block requests and its snippets are incomplete proxies. There is no confirmed marketplace integration, sales estimate, market-wide coverage, UI, MCP server, or unattended scheduler. The LLM adapter is optional and must be configured via environment variables; no provider call is bundled with offline tests.
+Agent state and market facts share one SQLite file but not tables: deleting every `agent_*` table loses no market history.
 
-A dedicated offline demo runner is available at `demo/run_demo.py`; it uses an explicitly fictional source with a scripted price change and does not call the network. Use `README.md` at the repository root for installation and run instructions.
+Installation, commands and limits are in the root `README.md`.
