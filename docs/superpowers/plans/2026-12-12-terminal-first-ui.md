@@ -1,20 +1,68 @@
-# MarketForge Terminal-First UI — checkpoint and split
+# MarketForge — ночной параллельный план
 
-**Status: this is an unimplemented proposal.** `marketforge` currently uses `marketforge.tui:main` and the existing fullscreen Textual app. Do not describe the prototype as the current installed UI.
+Чекпоинт: ветка `checkpoint/marketforge-ui-2026-12-13`, коммит `d10c7f2`. Обе рабочие ветки создавать **от этого чекпоинта**. Ничего не мержить ночью в checkpoint.
 
-## Checkpoint
-- Independent rolling-terminal prototype: `src/marketforge/terminal.py` with Rich and prompt-toolkit, reusing current settings, profile, key storage and agent paths.
-- Added prototype integration tests and prompt-toolkit dependency/lock entries.
-- Automated suite at checkpoint: 116 passing; `uv lock --check`, compileall and `git diff --check` passed.
-- Real Windows terminal visual/input acceptance has not happened; UI redesign remains open.
+## Цель к утру
 
-## Split remaining work
+Два независимых результата, затем интеграция и единый end-to-end прогон:
 
-### Barych — design direction (parallel, no code edits)
-Review the constraints: Andrey rejects both fullscreen Textual and a bare text REPL. Produce one compact annotated mockup (startup/status, working state, research result) and acceptance criteria for prompt editing, scrollback, visible business/model/source, evidence-separated facts/calculations/hypotheses, no clear-screen/alternate-screen, and restrained styling. Assess whether Rich + prompt-toolkit is right or a small local web UI is better. Return recommendation and visual changes. Do not edit files or commit.
+1. **Барыч:** доводит текущую программу — подключение и выбор LLM-провайдеров по UX/механике Hermes, оставшиеся функции и MCP-контракт.
+2. **Андрей + Jarvis:** автономный запуск через расписание/cron, интерфейс в визуальном направлении Claude Code и воспроизводимый сценарий демо.
 
-### Us — implementation + Windows verification
-Continue on a dedicated feature branch. Inspect existing Textual and prototype; implement the agreed scrolling UI with Rich/prompt-toolkit, preserving agent/profile/secret behavior. Run tests, then verify in a real Windows terminal: input/editing, scrollback, wrapping, simulated mode and hidden-key flow. Fix regressions. Do not switch `marketforge` entry point until Andrey approves the visual result; don't terminate launcher processes without identifying and confirming them. Update docs and test before a separate follow-up commit.
+MCP не нужно писать с нуля: он уже реализован в `src/marketforge/mcp/server.py` и `marketforge-agent mcp` поддерживает stdio и HTTP. Но интеграция ещё требует проверки/доделки: существование MCP не доказывает, что все инструменты, схемы, режимы и провайдеры работают идеально. Проверить это — часть задачи Барыча.
 
+## Ветка Барыча — `night/barych-core`
 
-Keep Barych's design task independent from the code branch. Reconcile his proposal before final UI implementation. The checkpoint commit contains only current known-good state; remaining work goes in later commits.
+Создать ветку от checkpoint. Его зона — backend, провайдеры и MCP; не менять UI, cron/scheduler, demo scripts и пользовательские UI-документы без согласования.
+
+### Результат
+
+- Настройка/выбор провайдера и модели с понятным UX-механизмом «как в Hermes»: поддерживаемые provider:model, endpoint там, где нужен, безопасное хранение ключей, валидация доступности и понятные ошибки. Секреты не выводятся в журналы, исключения и тестовые fixtures.
+- Проверить реальные существующие provider adapters и заявленные варианты (cloud и local) по `pyproject.toml`, settings и тестам. Не обещать провайдера, которого нет в коде; добавить недостающую поддержку или явно задокументировать ограничение. Реальный сетевой вызов — только если у Барыча локально есть секрет; не добавлять его в git.
+- Довести имеющийся агентный сценарий и реализованные функции, закрывая баги и тесты; не расширять MVP несвязанными функциями.
+- Аудит MCP: `stdio` и HTTP запускаются, инструменты совпадают с `tool_registry`, schemas/annotations и ответы валидны, read-only режим реально read-only; инструменты отражают реализованные функции и ошибки понятны. Контрактные/интеграционные тесты, короткие команды проверки.
+- Обновить `README.md`, `docs/MCP_INTEGRATION.md`, `docs/IMPLEMENTATION_LOG.md` только по своему backend/MCP объёму; не затирать разделы про UI и демо.
+
+### Границы и проверка
+
+Не менять `src/marketforge/tui.py`, `src/marketforge/terminal.py`, `src/marketforge/tui_config.py`, `src/marketforge/scheduler/`, `demo/` и UI-план. Изменения `pyproject.toml`/`uv.lock` — только если нужна зависимость для provider/MCP, с объяснением.
+
+Перед handoff: `uv run pytest -q`, `uv lock --check`, `uv run python -m compileall -q src/marketforge`, `git diff --check`. Вернуть commit hash, список файлов, что реально проверено и что осталось непроверенным. Пушить отдельную ветку `night/barych-core`; не мержить в checkpoint.
+
+## Ветка Андрея/Jarvis — `night/autonomy-ui-demo`
+
+Создать от того же checkpoint, не от ветки Барыча. Наша зона — scheduler/cron, terminal UI, demo сценарий и связанные инструкции. Не менять provider adapters, tool registry, MCP server/backend и агентную бизнес-логику; если обнаружится их баг, записать точный repro и сообщить Барычу.
+
+### 1. Автономность через расписание
+
+Сначала изучить имеющийся `src/marketforge/scheduler/`, CLI-команды `job`/`schedule` и тесты: в репозитории scheduler уже заявлен как реализованный. Не переписывать существующее. Проверить единый job path для ручного и планового запуска, lock, timeout, retry, журнал, dry-run, `--apply`/создание задачи на Windows и документировать реальную среду. Если функция есть, но не работает — минимальный фикс + regression test. Не выполнять `schedule install --apply` на машине пользователя без отдельного явного подтверждения.
+
+### 2. Интерфейс в направлении Claude Code
+
+Claude Code — визуальный ориентир, не требование копировать продукт или делать макет как отдельный этап. Самостоятельно довести интерфейс: компактный терминальный рабочий экран, постоянная видимая история/scrollback, ясный статус работы и prompt; спокойный тёмный стиль текущего проекта, крупный ASCII M и сохранённый бизнес-контекст. Не делать ни полноэкранный TUI, ни голый REPL. Переиспользовать корректные agent/profile/secret flows. До подмены установленной команды запустить в реальном Windows-терминале и проверить ввод, историю, перенос строк, ключи и simulated run; если визуальная проверка физически недоступна, не объявлять launcher переключённым/готовым.
+
+Файловая зона: `src/marketforge/terminal.py`, `src/marketforge/tui.py`, `src/marketforge/tui_config.py`, UI-тесты и связанные UI-доки. Не трогать backend и MCP.
+
+### 3. Сценарий демо
+
+Сделать один воспроизводимый сценарий в `demo/` и краткую инструкцию: чистая/подготовленная synthetic база → профиль → исследование → ручное подтверждение watchlist → первый baseline scan → второй scan с изменениями → evidence-grounded анализ → показать историю/режим данных/ограничения. Демо должно работать без внешнего API и маркировать данные как синтетические; если сценарий использует LLM, указать это явно и дать проверяемый fallback для показа данных без ложного утверждения, что был выполнен LLM-анализ. Не использовать live-данные или секреты как обязательную зависимость.
+
+### Проверки
+
+`uv run pytest -q`, `uv lock --check`, `uv run python -m compileall -q src/marketforge`, `git diff --check`, затем реально выполнить demo-команды и записать вывод/результат. Commit + push в `night/autonomy-ui-demo`, без merge в checkpoint.
+
+## Утром — интеграция
+
+1. В checkpoint выполнить `git fetch origin` и посмотреть `git log --oneline --graph`/`git diff` обеих веток от общего предка.
+2. Объединять по областям: backend/MCP/provider — из ветки Барыча; scheduler/UI/demo — из нашей. Сверить `README.md`, `docs/MCP_INTEGRATION.md`, `docs/IMPLEMENTATION_LOG.md`, `pyproject.toml`, `uv.lock` вручную, не принимать автоматически конфликтующие описания за истину.
+3. Разрешить конфликты, не перезаписывая чужие файлы. Проверить MCP↔provider↔agent и scheduler↔UI/demo интеграцию вместе.
+4. Запустить полный suite, lock check, compile check, diff check и весь demo-сценарий. Пройти пользовательский UI smoke test.
+5. Только после зелёных проверок создать интеграционный commit/PR; внешние действия (публикация/merge в основную ветку) — после явного подтверждения Андрея.
+
+## Общие правила ночной работы
+
+- Каждая ветка начинается от одного checkpoint; каждый коммит — маленький и тестируемый.
+- Никаких секретов, личных баз SQLite, runtime cache, логов или локальных конфигов в git.
+- Не переписывать и не переустанавливать окружение без необходимости; не завершать процессы без идентификации владельца.
+- Каждый handoff: hash, файлы, фактические проверки, ошибки/ограничения и команды воспроизведения.
+- Если область пересекается, сначала договориться, не править один файл параллельно.
