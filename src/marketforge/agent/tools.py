@@ -22,6 +22,7 @@ from marketforge.domain.agent_models import (
     Relevance, RelevanceAssessment, RunList, RunReport, SearchHit, SearchOutcome, Watchlist, WatchlistItem, WatchlistProposal,
 )
 from marketforge.sources.base import SourceConnector
+from marketforge.language import say
 from marketforge.storage import Repository
 from marketforge.workflows.compare import compare_with_baseline
 from marketforge.workflows.scan import run_market_scan as _scan
@@ -41,14 +42,17 @@ def _host(url: str) -> str:
 def _scenario_meaning(margin: float, volume: float | None) -> str:
     """The conclusion in words: a bare percentage was read by a model as a change of revenue."""
     if margin <= 0:
-        return "Продажа в убыток: цена не выше себестоимости, рост продаж убыток только увеличит."
+        return say("A sale at a loss: the price is not above the unit cost, more sales only make the loss bigger.", "Продажа в убыток: цена не выше себестоимости, рост продаж убыток только увеличит.")
     if volume is None:
-        return "Нужное изменение продаж не посчитано: текущая цена неизвестна или сейчас не приносит прибыли."
+        return say("The needed change of sales is not calculated: the current price is unknown or makes no profit now.", "Нужное изменение продаж не посчитано: текущая цена неизвестна или сейчас не приносит прибыли.")
     if abs(volume) < 0.05:
-        return "Прибыль с единицы не меняется."
+        return say("Profit per unit does not change.", "Прибыль с единицы не меняется.")
     if volume > 0:
-        return f"Чтобы заработать столько же, нужно продавать на {volume:.1f}% больше штук. Это условие, а не прогноз."
-    return f"Прибыль не уменьшится, если продажи в штуках упадут не больше чем на {-volume:.1f}%. Это запас, а не прогноз и не рост выручки."
+        return say(f"To earn the same, you need to sell {volume:.1f}% more units. This is a condition, not a forecast.", f"Чтобы заработать столько же, нужно продавать на {volume:.1f}% больше штук. Это условие, а не прогноз.")
+    return say(
+        f"Profit does not fall if unit sales drop by no more than {-volume:.1f}%. This is a margin of safety, not a forecast and not revenue growth.",
+        f"Прибыль не уменьшится, если продажи в штуках упадут не больше чем на {-volume:.1f}%. Это запас, а не прогноз и не рост выручки.",
+    )
 
 
 @dataclass
@@ -118,7 +122,7 @@ class MarketToolbox:
     def _profile(repo: Repository) -> BusinessProfile:
         profile = repo.get_business_profile()
         if profile is None:
-            raise NoData("Сначала задайте профиль бизнеса")
+            raise NoData(say("Set up the business profile first", "Сначала задайте профиль бизнеса"))
         return profile
 
     # ---- reading the market ----
@@ -138,16 +142,16 @@ class MarketToolbox:
         """
         query = " ".join(query.split())
         if not query:
-            raise InvalidInput("Пустой поисковый запрос")
+            raise InvalidInput(say("The search query is empty", "Пустой поисковый запрос"))
         session = self.session
         if query.lower() in session.queries:
-            raise InvalidInput("Этот запрос уже был в этом запуске: сформулируй другой")
+            raise InvalidInput(say("This query was already used in this run: write a different one", "Этот запрос уже был в этом запуске: сформулируй другой"))
         if session.max_searches is not None and session.searches >= session.max_searches:
-            raise InvalidInput("Лимит поисков исчерпан: заверши работу с тем, что есть, и назови, чего не хватило")
+            raise InvalidInput(say("The search limit is reached: finish with what you have and say what was missing", "Лимит поисков исчерпан: заверши работу с тем, что есть, и назови, чего не хватило"))
         with self._repo() as repo:
             profile = self._profile(repo)
             if profile.unit_cost and any(abs(value - profile.unit_cost) < 1e-9 for value in numbers_in_data(query)):
-                raise InvalidInput("В запросе себестоимость бизнеса: закрытые данные в поиск не отправляем")
+                raise InvalidInput(say("The query contains the unit cost of the business: private data is not sent to a search engine", "В запросе себестоимость бизнеса: закрытые данные в поиск не отправляем"))
             session.searches += 1
             session.queries.add(query.lower())
             connector = self.connector_factory(repo)
@@ -167,7 +171,7 @@ class MarketToolbox:
         return SearchOutcome(
             query=query, data_mode=connector.data_mode, hits=hits,
             searches_left=None if session.max_searches is None else session.max_searches - session.searches,
-            limitations=["Выдача поисковика — это кандидаты, а не весь рынок."],
+            limitations=[say("Search results are candidates, not the whole market.", "Выдача поисковика — это кандидаты, а не весь рынок.")],
         )
 
     def read_page(self, url: str, reason: str) -> PageReading:
@@ -179,9 +183,9 @@ class MarketToolbox:
         """
         session = self.session
         if not self.state.is_known_url(url):
-            raise InvalidInput("Этот URL не из поиска и не со страниц, которые уже прочитаны: открыть его нельзя")
+            raise InvalidInput(say("This URL is neither from a search nor from a page already read: it cannot be opened", "Этот URL не из поиска и не со страниц, которые уже прочитаны: открыть его нельзя"))
         if session.max_pages is not None and session.pages >= session.max_pages:
-            raise InvalidInput("Лимит чтения страниц исчерпан: заверши работу с тем, что есть, и назови, чего не хватило")
+            raise InvalidInput(say("The page limit is reached: finish with what you have and say what was missing", "Лимит чтения страниц исчерпан: заверши работу с тем, что есть, и назови, чего не хватило"))
         session.pages += 1
         left = None if session.max_pages is None else session.max_pages - session.pages
         with self._repo() as repo:
@@ -189,13 +193,13 @@ class MarketToolbox:
             try:
                 page = connector.fetch_page(url)
             except SourceError as exc:
-                return PageReading(url=url, status="blocked", data_mode=connector.data_mode, pages_left=left, limitations=[str(exc), "Содержимое страницы неизвестно. Не делай выводов о нём."])
+                return PageReading(url=url, status="blocked", data_mode=connector.data_mode, pages_left=left, limitations=[str(exc), say("The content of the page is unknown. Do not draw conclusions about it.", "Содержимое страницы неизвестно. Не делай выводов о нём.")])
             owner = next((item.id for item in repo.list_candidates() if item.url == url), None) or f"host:{_host(url)}"
             limitations = []
             if page.price_source == "visible_text":
-                limitations.append("Цена — медиана цен в тексте страницы, а не цена конкретного товара; это слабое наблюдение.")
+                limitations.append(say("The price is the median of prices in the page text, not the price of one product; this is a weak observation.", "Цена — медиана цен в тексте страницы, а не цена конкретного товара; это слабое наблюдение."))
             if "price" not in page.metrics:
-                limitations.append("Цена на странице не распознана.")
+                limitations.append(say("No price was recognised on the page.", "Цена на странице не распознана."))
             text = page.text[:PAGE_TEXT_LIMIT]
             evidence = Evidence(
                 id=f"ev:page:{sha256((url + text + page.observed_at.isoformat()).encode()).hexdigest()[:12]}", source_id=connector.source_id,
@@ -231,19 +235,19 @@ class MarketToolbox:
         with self._repo() as repo:
             known = {item.id: item for item in repo.list_candidates()}
             if candidate_id not in known:
-                raise NotFound(f"Кандидат {candidate_id} не найден: используй candidate_id из search_web")
+                raise NotFound(say(f"Candidate {candidate_id} was not found: use a candidate_id from search_web", f"Кандидат {candidate_id} не найден: используй candidate_id из search_web"))
             if same_business_as == candidate_id:
                 same_business_as = None
             if same_business_as is not None and same_business_as not in known:
-                raise NotFound(f"same_business_as={same_business_as}: такого кандидата нет")
+                raise NotFound(say(f"same_business_as={same_business_as}: there is no such candidate", f"same_business_as={same_business_as}: такого кандидата нет"))
             self._require_evidence(repo, evidence_refs)
             if relevant == "yes" and entity_type in NOT_COMPETITORS:
-                raise InvalidInput(f"entity_type={entity_type} сам не продаёт товар: relevant=yes невозможно")
+                raise InvalidInput(say(f"entity_type={entity_type} does not sell the product itself: relevant=yes is impossible", f"entity_type={entity_type} сам не продаёт товар: relevant=yes невозможно"))
             if confidence == "high" and relevant != "no":
                 host = _host(known[candidate_id].url)
                 read = [item for item in repo.get_evidence(evidence_refs) if item.payload.get("collection_method") == "agent_page_read" and _host(item.source_url or "") == host]
                 if not read:
-                    raise InvalidInput("confidence=high можно ставить только со ссылкой на прочитанную страницу этого кандидата (read_page)")
+                    raise InvalidInput(say("confidence=high needs a reference to a page of this candidate that you have read (read_page)", "confidence=high можно ставить только со ссылкой на прочитанную страницу этого кандидата (read_page)"))
         item = RelevanceAssessment(
             candidate_id=candidate_id, relevant=relevant, entity_type=entity_type, business_name=business_name, same_business_as=same_business_as,
             reason=reason, confidence=confidence, evidence_refs=evidence_refs, limitations=limitations or [],
@@ -266,24 +270,24 @@ class MarketToolbox:
         """
         ids = list(dict.fromkeys(candidate_ids))
         if not ids:
-            raise InvalidInput("Список пуст: предлагать нечего")
+            raise InvalidInput(say("The list is empty: there is nothing to propose", "Список пуст: предлагать нечего"))
         judged = self.state.assessments()
         with self._repo() as repo:
             known = {item.id: item for item in repo.list_candidates()}
         hosts: dict[str, str] = {}
         for item_id in ids:
             if item_id not in known:
-                raise NotFound(f"Кандидат {item_id} не найден")
+                raise NotFound(say(f"Candidate {item_id} was not found", f"Кандидат {item_id} не найден"))
             verdict = judged.get(item_id)
             if verdict is None:
-                raise InvalidInput(f"{item_id}: сначала оцени кандидата через validate_candidate_relevance")
+                raise InvalidInput(say(f"{item_id}: judge the candidate with validate_candidate_relevance first", f"{item_id}: сначала оцени кандидата через validate_candidate_relevance"))
             if verdict.relevant == "no":
-                raise InvalidInput(f"{item_id} оценён как нерелевантный: убери его из предложения")
+                raise InvalidInput(say(f"{item_id} is judged as not relevant: remove it from the proposal", f"{item_id} оценён как нерелевантный: убери его из предложения"))
             if verdict.same_business_as in ids:
-                raise InvalidInput(f"{item_id} и {verdict.same_business_as} — один бизнес: оставь одного")
+                raise InvalidInput(say(f"{item_id} and {verdict.same_business_as} are one business: keep one", f"{item_id} и {verdict.same_business_as} — один бизнес: оставь одного"))
             host = _host(known[item_id].url)
             if verdict.entity_type != "marketplace_listing" and host in hosts:
-                raise InvalidInput(f"{item_id} и {hosts[host]} с одного сайта {host}: оставь одного")
+                raise InvalidInput(say(f"{item_id} and {hosts[host]} are from one site {host}: keep one", f"{item_id} и {hosts[host]} с одного сайта {host}: оставь одного"))
             hosts[host] = item_id
         for old in self.state.list_proposals("pending"):
             if old.run_id == self.session.run_id:
@@ -291,7 +295,7 @@ class MarketToolbox:
         proposal_id = new_id("proposal")
         proposal = self.state.save_proposal(WatchlistProposal(
             id=proposal_id, run_id=self.session.run_id, candidate_ids=ids, reason=reason, created_at=now_utc(),
-            how_to_confirm=f"Решает человек: marketforge-agent confirm {proposal_id}",
+            how_to_confirm=say(f"A human decides: marketforge-agent confirm {proposal_id}", f"Решает человек: marketforge-agent confirm {proposal_id}"),
         ))
         self.session.proposal_id = proposal.id
         return proposal
@@ -319,7 +323,7 @@ class MarketToolbox:
             threshold_pct: Ignore changes smaller than this percentage.
         """
         if not 0 < threshold_pct <= 100:
-            raise InvalidInput("threshold_pct должен быть от 0 до 100")
+            raise InvalidInput(say("threshold_pct must be between 0 and 100", "threshold_pct должен быть от 0 до 100"))
         with self._repo() as repo:
             report = compare_with_baseline(repo, threshold_pct, self.state.reviewed_snapshots())
             self.session.compared_snapshot = repo.list_snapshots()[-1].id
@@ -336,7 +340,7 @@ class MarketToolbox:
         mode = snapshots[-1].data_mode if snapshots else "live"
         rows = [item for snapshot in snapshots if snapshot.data_mode == mode for item in snapshot.observations if item.entity_id == entity_id]
         if not rows:
-            raise NoData(f"Нет наблюдений для {entity_id}")
+            raise NoData(say(f"There are no observations for {entity_id}", f"Нет наблюдений для {entity_id}"))
         return PriceHistory(entity_id=entity_id, entity_name=rows[-1].entity_name, data_mode=mode, points=[PricePoint(observed_at=item.observed_at, price=item.price, rating=item.rating, review_count=item.review_count, evidence_id=item.evidence_id) for item in rows])
 
     def calculate_business_impact(self) -> BusinessImpact:
@@ -345,7 +349,7 @@ class MarketToolbox:
             profile = self._profile(repo)
             snapshots = repo.list_snapshots()
         if not snapshots:
-            raise NoData("Нет наблюдений: сначала нужен срез рынка (run_market_scan)")
+            raise NoData(say("There are no observations: a market snapshot is needed first (run_market_scan)", "Нет наблюдений: сначала нужен срез рынка (run_market_scan)"))
         priced = [item for item in snapshots[-1].observations if item.price is not None]
         return _impact(profile, [item.price for item in priced], [item.evidence_id for item in priced])
 
@@ -356,16 +360,19 @@ class MarketToolbox:
             scenarios: Prices to test, for example a competitor's new price.
         """
         if not 1 <= len(scenarios) <= 6:
-            raise InvalidInput("Нужно от 1 до 6 сценариев")
+            raise InvalidInput(say("From 1 to 6 scenarios are needed", "Нужно от 1 до 6 сценариев"))
         with self._repo() as repo:
             profile = self._profile(repo)
         if profile.unit_cost is None:
-            raise NoData("В профиле нет себестоимости: маржу посчитать нельзя")
+            raise NoData(say("The profile has no unit cost: margin cannot be calculated", "В профиле нет себестоимости: маржу посчитать нельзя"))
         cost, current = profile.unit_cost, profile.current_price
         for item in scenarios:
             # A wrong label turns a correct calculation into a false statement about the user's business.
             if current and item.price != current and re.fullmatch(r"((текущая|наша|ваша|моя)\s+)+цена|((current|our|your|my)\s+)+price|current", item.label.strip(), re.I):
-                raise InvalidInput(f"Сценарий «{item.label}»: цена пользователя {current:g}, а не {item.price:g}. Назови сценарий по тому, чья это цена")
+                raise InvalidInput(say(
+                    f'Scenario "{item.label}": the price of the user is {current:g}, not {item.price:g}. Name the scenario after the owner of the price',
+                    f"Сценарий «{item.label}»: цена пользователя {current:g}, а не {item.price:g}. Назови сценарий по тому, чья это цена",
+                ))
         base_margin = current - cost if current else None
         rows = []
         for item in scenarios:
@@ -379,8 +386,11 @@ class MarketToolbox:
             ))
         return PriceScenarioReport(
             unit_cost=cost, current_price=current, scenarios=rows,
-            method="маржа = цена − себестоимость; нужный рост продаж = текущая маржа / новая маржа − 1",
-            assumptions=["Учтена только себестоимость единицы: без рекламы, комиссий, возвратов и постоянных расходов.", "Реакция спроса неизвестна: показан нужный рост продаж, а не прогноз."],
+            method=say("margin = price − unit cost; needed growth of sales = current margin / new margin − 1", "маржа = цена − себестоимость; нужный рост продаж = текущая маржа / новая маржа − 1"),
+            assumptions=[
+                say("Only the unit cost is counted: no advertising, commissions, returns or fixed costs.", "Учтена только себестоимость единицы: без рекламы, комиссий, возвратов и постоянных расходов."),
+                say("The reaction of demand is unknown: this is the needed growth of sales, not a forecast.", "Реакция спроса неизвестна: показан нужный рост продаж, а не прогноз."),
+            ],
         )
 
     def get_evidence(self, evidence_ids: list[str]) -> EvidenceReport:
@@ -390,7 +400,7 @@ class MarketToolbox:
             evidence_ids: Ids returned by other tools, up to 10.
         """
         if not 1 <= len(evidence_ids) <= 10:
-            raise InvalidInput("Можно запросить от 1 до 10 evidence")
+            raise InvalidInput(say("From 1 to 10 evidence ids can be requested", "Можно запросить от 1 до 10 evidence"))
         with self._repo() as repo:
             self._require_evidence(repo, evidence_ids)
             found = repo.get_evidence(evidence_ids)
@@ -419,7 +429,7 @@ class MarketToolbox:
             for item in repo.list_analyses(10_000):
                 if item.id == analysis_id:
                     return item
-        raise NotFound(f"Анализ {analysis_id} не найден")
+        raise NotFound(say(f"Analysis {analysis_id} was not found", f"Анализ {analysis_id} не найден"))
 
     def save_analysis(self, question: str, draft: AnalysisDraft) -> AgentAnalysis:
         """Store your own analysis in the shared market memory. Rejected if evidence or numbers are not from tools.
@@ -453,37 +463,43 @@ class MarketToolbox:
         refs = list(refs)
         missing = set(refs) - {item.id for item in repo.get_evidence(refs)}
         if not refs or missing:
-            raise InvalidInput(f"Нет такого evidence: {', '.join(sorted(missing)) or 'список пуст'}. Бери id только из ответов инструментов")
+            shown = ", ".join(sorted(missing)) or say("the list is empty", "список пуст")
+            raise InvalidInput(say(f"There is no such evidence: {shown}. Take ids only from tool results", f"Нет такого evidence: {shown}. Бери id только из ответов инструментов"))
 
     def check_draft(self, draft: AnalysisDraft) -> None:
         """Raise InvalidInput when a claim has unknown evidence or a number no tool returned."""
         if draft.enough_evidence and not draft.facts:
-            raise InvalidInput(
+            raise InvalidInput(say(
+                "enough_evidence=true, but the list of facts is empty. Send the whole answer again and put observations from get_changes into facts: "
+                '{"text": "what changed, before and after", "evidence_refs": ["id of the source from a tool result"]}. If there are no observations, set enough_evidence=false',
                 "enough_evidence=true, но список facts пуст. Пришли весь ответ заново и впиши в facts наблюдения из get_changes: "
-                '{"text": "что изменилось, было и стало", "evidence_refs": ["id источника из ответа инструмента"]}. Если наблюдений нет, поставь enough_evidence=false'
-            )
+                '{"text": "что изменилось, было и стало", "evidence_refs": ["id источника из ответа инструмента"]}. Если наблюдений нет, поставь enough_evidence=false',
+            ))
         refs = [ref for group in (draft.facts, draft.calculations, draft.hypotheses) for claim in group for ref in claim.evidence_refs]
         if refs:
             with self._repo() as repo:
                 self._require_evidence(repo, refs)
         unseen = set(refs) - self.session.seen_evidence
         if unseen:
-            raise InvalidInput(f"Эти evidence не открывались в этом запуске: {', '.join(sorted(unseen))}")
+            raise InvalidInput(say("This evidence was not opened in this run: ", "Эти evidence не открывались в этом запуске: ") + ", ".join(sorted(unseen)))
         # All problems at once: an agent that hears about one mistake per attempt runs out of attempts.
         problems = []
         names = unknown_names([draft.title, *(claim.text for claim in (*draft.facts, *draft.calculations))], self.session.words)
         if names:
-            problems.append(f"Этих имён нет ни в одном источнике: {', '.join(names)}. Назови компанию так, как её называет инструмент")
+            problems.append(say(f"No source has these names: {', '.join(names)}. Call the company what the tool calls it", f"Этих имён нет ни в одном источнике: {', '.join(names)}. Назови компанию так, как её называет инструмент"))
         bad = ungrounded_numbers([draft.title, *(claim.text for claim in draft.calculations)], self.session.numbers)
         if bad:
-            problems.append(f"Этих чисел не возвращал ни один инструмент: {', '.join(bad)}. Убери их или получи через инструмент расчёта")
+            problems.append(say(f"No tool returned these numbers: {', '.join(bad)}. Remove them or get them from a calculation tool", f"Этих чисел не возвращал ни один инструмент: {', '.join(bad)}. Убери их или получи через инструмент расчёта"))
         for claim in draft.facts:
             with self._repo() as repo:
                 known = set().union(self.session.profile_numbers, *(numbers_in_data(item.payload) for item in repo.get_evidence(claim.evidence_refs)))
             known |= set().union(*(self.session.numbers_by_ref.get(ref, set()) for ref in claim.evidence_refs))
             bad = ungrounded_numbers([claim.text], known)
             if bad:
-                problems.append(f"Факт «{claim.text[:120]}»: чисел {', '.join(bad)} нет в его evidence_refs. Проверь, не перепутан ли конкурент; расчёты перенеси в calculations")
+                problems.append(say(
+                    f"Fact \"{claim.text[:120]}\": the numbers {', '.join(bad)} are not in its evidence_refs. Check that the competitor is the right one; move calculations to calculations",
+                    f"Факт «{claim.text[:120]}»: чисел {', '.join(bad)} нет в его evidence_refs. Проверь, не перепутан ли конкурент; расчёты перенеси в calculations",
+                ))
         if problems:
             raise InvalidInput("\n".join(problems))
 
@@ -491,7 +507,7 @@ class MarketToolbox:
         self.check_draft(draft)
         refs = list(dict.fromkeys(ref for group in (draft.facts, draft.calculations, draft.hypotheses) for claim in group for ref in claim.evidence_refs))
         if not refs:
-            raise NoData("Анализ без evidence не сохраняется")
+            raise NoData(say("An analysis without evidence is not saved", "Анализ без evidence не сохраняется"))
 
         russian = re.search("[а-яё]", draft.title + draft.recommendation, re.I) is not None
         sure, check, when = ("уверенность", "проверить", "если") if russian else ("confidence", "to check", "if")

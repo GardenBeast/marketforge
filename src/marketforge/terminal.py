@@ -27,20 +27,16 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
+from marketforge import model_cli
 from marketforge.agent import AgentOrchestrator, AgentSettings
+from marketforge.agent.providers import PROVIDERS, check_connection, connect, find_key, split_model
 from marketforge.agent_cli import connector_factory
 from marketforge.domain import BusinessProfile, MarketForgeError
 from marketforge.domain.agent_models import AgentRun, AgentStep
+from marketforge.language import say
+from marketforge.scheduler.job import default_question
 from marketforge.storage import Repository
-from marketforge.tui_config import (
-    SecretStoreUnavailable,
-    activate_user_settings,
-    config_path,
-    database_path,
-    load_model_setting,
-    load_user_settings,
-    save_user_settings,
-)
+from marketforge.tui_config import SecretStoreUnavailable, database_path, load_model_setting, save_user_settings
 
 
 SecretReader = Callable[[str], str]
@@ -102,8 +98,8 @@ class TerminalWorkspace:
 
     def panel(self, title: str, body: list[str]) -> None:
         table = Table(title=title, title_style="bold #dce7df", box=ROUNDED, border_style="#45534b", show_header=False, padding=(0, 1), expand=False)
-        table.add_column("Поле", style="#8e988d", no_wrap=True)
-        table.add_column("Значение", style="#dce7df", overflow="fold")
+        table.add_column("field", style="#8e988d", no_wrap=True)
+        table.add_column("value", style="#dce7df", overflow="fold")
         for line in body:
             label, separator, value = line.partition(" · ")
             table.add_row(label, value if separator else "")
@@ -128,23 +124,23 @@ class TerminalWorkspace:
         model = self._active_model()
         self._profile = profile
         self._model = model
-        status = [f"Режим · {self.source}", f"Модель · {model or 'не выбрана  (/model)'}"]
+        model_row = say("Model", "Модель") + " · " + (model or say("not chosen  (/model)", "не выбрана  (/model)"))
         if profile is None:
-            status.insert(0, "Бизнес · не настроен  (/profile)")
+            status = [say("Business · not set up  (/profile)", "Бизнес · не настроен  (/profile)"), say("Mode", "Режим") + f" · {self.source}", model_row]
         else:
             status = [
-                f"Бизнес · {profile.name}",
-                f"Товар · {profile.product}",
-                f"Ниша · {profile.niche}",
-                f"Регион · {profile.region}",
-                *([f"Себестоимость · {profile.unit_cost:g}"] if profile.unit_cost is not None else []),
-                *([f"Цена · {profile.current_price:g}"] if profile.current_price is not None else []),
-                *([f"Цели · {', '.join(profile.goals)}"] if profile.goals else []),
-                f"Модель · {model or 'не выбрана  (/model)'}",
-                f"Источник · {self.source}",
+                say("Business", "Бизнес") + f" · {profile.name}",
+                say("Product", "Товар") + f" · {profile.product}",
+                say("Niche", "Ниша") + f" · {profile.niche}",
+                say("Region", "Регион") + f" · {profile.region}",
+                *([say("Unit cost", "Себестоимость") + f" · {profile.unit_cost:g}"] if profile.unit_cost is not None else []),
+                *([say("Price", "Цена") + f" · {profile.current_price:g}"] if profile.current_price is not None else []),
+                *([say("Goals", "Цели") + f" · {', '.join(profile.goals)}"] if profile.goals else []),
+                model_row,
+                say("Source", "Источник") + f" · {self.source}",
             ]
-        self.panel("MarketForge · статус проекта", status)
-        self.rule("КОМАНДЫ")
+        self.panel(say("MarketForge · project status", "MarketForge · статус проекта"), status)
+        self.rule(say("COMMANDS", "КОМАНДЫ"))
         self.write("/help  /profile  /model  /research  /monitor", style="#aab5a8")
         self.write()
 
@@ -167,20 +163,29 @@ class TerminalWorkspace:
                 break
             text = line.strip()
             if text:
+                self.write(text)  # piped input is not echoed by a terminal
                 self.handle(text)
         return 0
 
-    def _emit_command(self, command: str, text: str) -> None:
-        """Print command and response using consistent readable grouping."""
+    def _section(self, title: str, text: str) -> None:
+        """A titled answer. The command itself is already on the screen: the user has just typed it."""
         self.write()
-        self.write(f"❯ {command}", style="#dce7df")
-        self.rule("·")
+        self.write(title, style="#dce7df")
         for line in text.splitlines():
             self.write(textwrap.fill(line, width=max(40, self.width - 4), subsequent_indent="  ") if line else "", style="#aab5a8")
-        self.rule("·")
         self.write()
 
     def handle(self, text: str) -> None:
+        """Run one command. Ctrl+C stops the command, not the program."""
+        try:
+            self._dispatch(text)
+        except (KeyboardInterrupt, EOFError):
+            self.write()
+            self.write(say("Stopped. Data saved before this moment is kept.", "Остановлено. Всё, что успело сохраниться, на месте."))
+        except (MarketForgeError, SecretStoreUnavailable) as exc:
+            self.write(str(exc))
+
+    def _dispatch(self, text: str) -> None:
         if text.strip().lower() in {"/quit", "/exit"}:
             self._should_exit = True
             return
@@ -190,11 +195,11 @@ class TerminalWorkspace:
         try:
             parts = shlex.split(text)
         except ValueError as exc:
-            self._emit_command("ошибка ввода", str(exc))
+            self._section(say("Input error", "Ошибка ввода"), str(exc))
             return
         command, args = parts[0].lower(), parts[1:]
         if command == "/clear":
-            self._emit_command(command, "История терминала сохранена; приложение не очищает экран.")
+            self.write(say("The terminal history is kept; the app does not clear the screen.", "История терминала сохранена; приложение не очищает экран."))
             return
         if command == "/help":
             self._show_help(args)
@@ -205,21 +210,27 @@ class TerminalWorkspace:
             "/model": self._model_command,
             "/base-url": self._base_url_command,
             "/source": self._source_command,
-            "/research": lambda values: self._start_agent("research", " ".join(values) or "Найди прямых конкурентов, за которыми стоит следить", text),
-            "/monitor": lambda values: self._start_agent("monitor", " ".join(values) or "Что изменилось у конкурентов и как это влияет на мой бизнес?", text),
+            "/research": lambda values: self._start_agent("research", " ".join(values) or say("Find direct competitors worth watching", "Найди прямых конкурентов, за которыми стоит следить")),
+            "/monitor": lambda values: self._start_agent("monitor", " ".join(values) or default_question()),
             "/watchlist": self._show_watchlist,
             "/confirm": self._confirm,
             "/reject": self._reject,
             "/runs": self._show_runs,
         }
         if command in handlers:
-            self._emit_command(text, "")
             handlers[command](args)
         else:
-            self._emit_command(command, "Неизвестная команда. Введи /help.")
+            self.write(say("Unknown command. Type /help.", "Неизвестная команда. Введи /help."))
 
     def _show_help(self, _args: list[str]) -> None:
-        self._emit_command("КОМАНДЫ", "Профиль бизнеса · /profile\nМодель · /model <provider:model>\nКлюч · /key\nEndpoint · /base-url <url>\nИсточник · /source live|simulated\nПоиск · /research [цель]\nМониторинг · /monitor [вопрос]\nСписок и журнал · /watchlist, /runs\nПодтвердить или отклонить · /confirm <id>, /reject <id>\nВыход · /quit")
+        self._section(say("COMMANDS", "КОМАНДЫ"), say(
+            "Business profile · /profile\nModel · /model <provider:model>, all providers: /model\nKey · /key\nYour own server · /base-url <url>, back to the usual one: /base-url off\n"
+            "Source · /source live|simulated\nFind competitors · /research [goal]\nWhat changed · /monitor [question]\nList and journal · /watchlist, /runs\n"
+            "Confirm or reject · /confirm <id>, /reject <id>\nStop a run · Ctrl+C\nExit · /quit",
+            "Профиль бизнеса · /profile\nМодель · /model <провайдер:модель>, все провайдеры: /model\nКлюч · /key\nСвой сервер · /base-url <url>, вернуть обычный: /base-url off\n"
+            "Источник · /source live|simulated\nПоиск · /research [цель]\nМониторинг · /monitor [вопрос]\nСписок и журнал · /watchlist, /runs\n"
+            "Подтвердить или отклонить · /confirm <id>, /reject <id>\nОстановить запуск · Ctrl+C\nВыход · /quit",
+        ))
 
     def _ask(self, prompt: str, default: str = "") -> str:
         suffix = f" [{default}]" if default else ""
@@ -232,25 +243,25 @@ class TerminalWorkspace:
 
     def _profile_command(self, _args: list[str]) -> None:
         current = self._get_profile()
-        name = self._ask("Название бизнеса", current.name if current else "")
-        product = self._ask("Товар или продукт", current.product if current else "")
-        niche = self._ask("Ниша / категория", current.niche if current else "")
-        region = self._ask("Регион", current.region if current else "Россия")
+        name = self._ask(say("Business name", "Название бизнеса"), current.name if current else "")
+        product = self._ask(say("Product", "Товар или продукт"), current.product if current else "")
+        niche = self._ask(say("Niche / category", "Ниша / категория"), current.niche if current else "")
+        region = self._ask(say("Region", "Регион"), current.region if current else say("Russia", "Россия"))
         try:
-            unit_cost = self._number_prompt("Себестоимость единицы", current.unit_cost if current else None)
-            current_price = self._number_prompt("Текущая цена", current.current_price if current else None)
-            goals = self._ask("Цели через запятую", ", ".join(current.goals) if current else "")
+            unit_cost = self._number_prompt(say("Unit cost", "Себестоимость единицы"), current.unit_cost if current else None)
+            current_price = self._number_prompt(say("Current price", "Текущая цена"), current.current_price if current else None)
+            goals = self._ask(say("Goals, separated by commas", "Цели через запятую"), ", ".join(current.goals) if current else "")
             profile = BusinessProfile(
                 name=name,
                 product=product,
                 niche=niche,
-                region=region or "Россия",
+                region=region,
                 unit_cost=unit_cost,
                 current_price=current_price,
                 goals=[item.strip() for item in goals.split(",") if item.strip()],
             )
         except (ValueError, TypeError) as exc:
-            self.write(f"Профиль не сохранён · {exc}. Запусти /profile и повтори ввод.")
+            self.write(say(f"The profile was not saved · {exc}. Run /profile and try again.", f"Профиль не сохранён · {exc}. Запусти /profile и повтори ввод."))
             return
         try:
             repo = Repository(self.db_path)
@@ -259,9 +270,9 @@ class TerminalWorkspace:
             finally:
                 repo.close()
         except (MarketForgeError, OSError, ValueError) as exc:
-            self.write(f"Профиль не сохранён: {exc}")
+            self.write(say(f"The profile was not saved: {exc}", f"Профиль не сохранён: {exc}"))
             return
-        self.write(f"Профиль сохранён · {profile.name} · {profile.product} · {profile.region}")
+        self.write(say("Profile saved", "Профиль сохранён") + f" · {profile.name} · {profile.product} · {profile.region}")
 
     def _number_prompt(self, prompt: str, current: float | None) -> float | None:
         value = self._ask(prompt, "" if current is None else f"{current:g}")
@@ -270,163 +281,168 @@ class TerminalWorkspace:
         return float(value)
 
     def _key_command(self, _args: list[str]) -> None:
-        try:
-            key = self.secret_reader("API-ключ (ввод скрыт): ")
-            if not key:
-                self.write("Ключ не изменён.")
-                return
-            save_user_settings(api_key=key)
-        except SecretStoreUnavailable as exc:
-            self.write(str(exc))
+        model = self._active_model()
+        key = self.secret_reader(say("API key (input is hidden): ", "API-ключ (ввод скрыт): ")).strip()
+        if not key:
+            self.write(say("The key was not changed.", "Ключ не изменён."))
             return
-        os.environ["MARKETFORGE_API_KEY"] = key
-        self.write("Ключ сохранён в системном хранилище; значение не выводится.")
+        if model is None:
+            save_user_settings(api_key=key)
+        else:
+            model_cli.switch(model, os.getenv("MARKETFORGE_BASE_URL"), typed_key=key)
+        self.write(say("The key is saved in the system credential storage; it is never shown.", "Ключ сохранён в системном хранилище; значение не выводится."))
+        if model is None:
+            self.write(say("Now choose a model · /model <provider:model>", "Теперь выбери модель · /model <провайдер:модель>"))
+        else:
+            self._report_connection()
 
     def _model_command(self, args: list[str]) -> None:
+        if args and args[0] == "list" and len(args) > 1:
+            self._show_models(args[1])
+            return
         if not args or args[0] == "list":
-            self.write(f"Модель · {self._active_model() or 'не выбрана'}")
-            self.write("Пример · /model ollama:qwen3:8b")
+            self._section(say("MODEL", "МОДЕЛЬ") + f" · {self._active_model() or say('not chosen', 'не выбрана')}", "\n".join(model_cli.provider_lines()))
+            self.write(say("Choose · /model google:<model>     Names · /model list google", "Выбрать · /model google:<модель>     Названия · /model list google"))
             return
-        model = args[0]
-        provider, separator, model_name = model.partition(":")
-        if not separator or not model_name.strip() or provider not in {"ollama", "openai", "anthropic", "google"}:
-            self.write("Формат · /model <ollama|openai|anthropic|google>:<название>")
+        # An address belongs to one server, so it is not carried over to the next model by itself.
+        model_cli.switch(args[0], args[1] if len(args) > 1 else None)
+        self.write(say("Model chosen", "Модель выбрана") + f" · {self._active_model()}")
+        self._report_connection()
+
+    def _show_models(self, provider_id: str) -> None:
+        if provider_id not in PROVIDERS:
+            self.write(say("Providers: ", "Провайдеры: ") + ", ".join(PROVIDERS))
             return
-        save_user_settings(model=model)
-        os.environ["MARKETFORGE_MODEL"] = model
-        self.write(f"Модель выбрана · {model}")
-        if provider != "ollama":
-            try:
-                has_key = bool(os.getenv("MARKETFORGE_API_KEY") or load_user_settings().get("api_key"))
-            except SecretStoreUnavailable:
-                self.write("Не удалось проверить системное хранилище ключей.")
-                return
-            if not has_key:
-                self.write("Ключ не настроен · введи /key")
+        result = model_cli.available_models(PROVIDERS[provider_id], check_connection)
+        shown = result.models[:model_cli.SHOWN_MODELS]
+        self._section(result.message, "\n".join(f"{provider_id}:{name}" for name in shown))
+        if len(result.models) > len(shown):
+            self.write(say(f"… and {len(result.models) - len(shown)} more", f"… и ещё {len(result.models) - len(shown)}"))
+
+    def _report_connection(self) -> None:
+        """Say at once whether the choice works, instead of after the first long run."""
+        settings = AgentSettings.from_env()
+        provider, _ = split_model(settings.model, settings.base_url)
+        if provider.needs_key and not find_key(provider, settings.api_key)[0]:
+            self.write(say("There is no key yet · type /key", "Ключ не настроен · введи /key") + (f" · {provider.key_page}" if provider.key_page else ""))
+            return
+        self.write(check_connection(connect(settings.model, settings.base_url, settings.api_key)).message)
 
     def _base_url_command(self, args: list[str]) -> None:
+        model = self._active_model()
         if not args:
-            self.write("Формат · /base-url https://provider.example/v1")
+            self.write(say("Format · /base-url https://provider.example/v1 or /base-url off", "Формат · /base-url https://provider.example/v1 или /base-url off"))
             return
-        save_user_settings(base_url=args[0])
-        os.environ["MARKETFORGE_BASE_URL"] = args[0]
-        self.write(f"Endpoint сохранён · {args[0]}")
+        if model is None:
+            self.write(say("Choose a model together with the address · /model custom:<model> <url>", "Выбери модель вместе с адресом · /model custom:<модель> <url>"))
+            return
+        address = None if args[0].lower() == "off" else args[0]
+        model_cli.switch(model, address)
+        self.write(say("The address is removed", "Адрес убран") if address is None else say("Address saved", "Адрес сохранён") + f" · {address}")
+        self._report_connection()
 
     def _source_command(self, args: list[str]) -> None:
         if len(args) != 1 or args[0] not in {"live", "simulated"}:
-            self.write("Формат · /source live|simulated")
+            self.write(say("Format", "Формат") + " · /source live|simulated")
             return
         if args[0] == self.source:
-            self.write(f"Источник уже выбран · {self.source}")
+            self.write(say("This source is already chosen", "Источник уже выбран") + f" · {self.source}")
             return
         if self._custom_db is not None:
-            self.write("Для отдельной --db переключение источника отключено.")
+            self.write(say("With your own --db the source cannot be switched.", "Для отдельной --db переключение источника отключено."))
             return
         self.source = args[0]
         self.db_path = database_path(self.source)
-        self.write(f"Источник выбран · {self.source}")
+        self.write(say("Source chosen", "Источник выбран") + f" · {self.source}")
 
     def _handle_plain_text(self, text: str) -> None:
         if self._get_profile() is None:
-            self.write("Сначала заполни профиль · /profile")
+            self.write(say("Fill in the profile first · /profile", "Сначала заполни профиль · /profile"))
             return
-        try:
-            has_watchlist = bool(self._orchestrator().toolbox().get_watchlist().items)
-        except MarketForgeError as exc:
-            self.write(str(exc))
-            return
+        has_watchlist = bool(self._orchestrator().toolbox().get_watchlist().items)
         self._start_agent("monitor" if has_watchlist else "research", text)
 
-    def _start_agent(self, kind: str, prompt: str, command_text: str | None = None) -> None:
+    def _start_agent(self, kind: str, prompt: str) -> None:
         if self._busy:
-            self._emit_command("agent", "Агент уже выполняет запрос.")
+            self.write(say("The agent is already working.", "Агент уже выполняет запрос."))
             return
         self._busy = True
-        self._emit_command(command_text or kind, "Выполняется …")
+        self._section(say("Looking for competitors", "Ищу конкурентов") if kind == "research" else say("Checking what changed", "Проверяю, что изменилось"), say("Every step appears below. Ctrl+C stops the run.", "Каждый шаг появится ниже. Ctrl+C останавливает запуск."))
         try:
             orchestrator = self._orchestrator()
             run = orchestrator.research(prompt) if kind == "research" else orchestrator.monitor(prompt)
             self._render_run(run, orchestrator)
         except (MarketForgeError, ValueError) as exc:
-            self.write(f"Ошибка запуска · {exc}")
+            self.write(say("The run failed", "Ошибка запуска") + f" · {exc}")
         except Exception as exc:
-            self.write(f"Сбой запуска ({type(exc).__name__}) · проверь провайдера и источник")
+            self.write(say(f"The run crashed ({type(exc).__name__}) · check the provider and the source", f"Сбой запуска ({type(exc).__name__}) · проверь провайдера и источник"))
         finally:
             self._busy = False
 
     def _show_watchlist(self, _args: list[str]) -> None:
-        try:
-            items = self._orchestrator().toolbox().get_watchlist().items
-        except MarketForgeError as exc:
-            self.write(str(exc))
-            return
+        items = self._orchestrator().toolbox().get_watchlist().items
         if not items:
-            self.write("Список пуст · запусти /research и подтверди /confirm <id>")
+            self.write(say("The list is empty · run /research, then /confirm <id>", "Список пуст · запусти /research и подтверди /confirm <id>"))
             return
-        self.write("Подтверждённые конкуренты")
+        self.write(say("Confirmed competitors", "Подтверждённые конкуренты"))
         for item in items:
             self.write(f"  {item.entity_id} · {item.name} · {item.url}")
 
     def _confirm(self, args: list[str]) -> None:
         if len(args) != 1:
-            self.write("Формат · /confirm <proposal-id>")
+            self.write(say("Format", "Формат") + " · /confirm <proposal-id>")
             return
-        try:
-            items = self._orchestrator().confirm(args[0]).items
-        except MarketForgeError as exc:
-            self.write(str(exc))
-            return
-        self.write("Watchlist подтверждён тобой")
+        items = self._orchestrator().confirm(args[0]).items
+        self.write(say("You confirmed the watchlist", "Watchlist подтверждён тобой"))
         for item in items:
             self.write(f"  {item.name} · {item.url}")
 
     def _reject(self, args: list[str]) -> None:
         if len(args) != 1:
-            self.write("Формат · /reject <proposal-id>")
+            self.write(say("Format", "Формат") + " · /reject <proposal-id>")
             return
-        try:
-            self._orchestrator().reject(args[0])
-        except MarketForgeError as exc:
-            self.write(str(exc))
-            return
-        self.write("Предложение отклонено · список конкурентов не изменён")
+        self._orchestrator().reject(args[0])
+        self.write(say("The proposal is rejected · the watchlist did not change", "Предложение отклонено · список конкурентов не изменён"))
 
     def _show_runs(self, _args: list[str]) -> None:
         runs = self._orchestrator().state.list_runs(10)
         if not runs:
-            self.write("Запусков пока нет.")
+            self.write(say("No runs yet.", "Запусков пока нет."))
             return
-        self.write("Последние запуски")
+        self.write(say("Latest runs", "Последние запуски"))
         for run in runs:
-            self.write(f"  {run.started_at:%Y-%m-%d %H:%M} · {run.kind}/{run.trigger} · {run.status} · {run.provider or 'без модели'}")
+            self.write(f"  {run.started_at:%Y-%m-%d %H:%M} · {run.kind}/{run.trigger} · {run.status} · {run.provider or say('no model', 'без модели')}")
 
     def _render_run(self, run: AgentRun, orchestrator: AgentOrchestrator) -> None:
-        lines = [f"Статус · {run.status}", f"Модель · {run.provider or 'LLM не вызывался'}", f"Запросы LLM · {run.llm_requests}", f"Вызовы tools · {run.tool_calls}", f"Источник · {self.source}"]
+        lines = [
+            say("Status", "Статус") + f" · {run.status}", say("Model", "Модель") + f" · {run.provider or say('the LLM was not called', 'LLM не вызывался')}",
+            say("LLM requests", "Запросы LLM") + f" · {run.llm_requests}", say("Tool calls", "Вызовы tools") + f" · {run.tool_calls}", say("Source", "Источник") + f" · {self.source}",
+        ]
         if run.error:
-            lines.append(f"Ошибка · {run.error}")
+            lines.append(say("Error", "Ошибка") + f" · {run.error}")
         if run.summary:
-            lines.append(f"Итог · {run.summary}")
-        self.panel("РЕЗУЛЬТАТ ЗАПУСКА", lines)
+            lines.append(say("Summary", "Итог") + f" · {run.summary}")
+        self.panel(say("RUN RESULT", "РЕЗУЛЬТАТ ЗАПУСКА"), lines)
         if run.proposal_id:
             proposal = orchestrator.state.get_proposal(run.proposal_id)
             candidates = {item.candidate_id: item for item in orchestrator.toolbox().list_candidates().candidates}
             rows = [f"{candidate_id} · {candidates[candidate_id].title}" for candidate_id in proposal.candidate_ids if candidate_id in candidates]
-            self.write(self._render_status_text(f"ПРЕДЛОЖЕНИЕ {run.proposal_id}", rows or ["Кандидаты · нет"]), style="#dce7df")
-            self.write(f"Проверь список и подтверди вручную: /confirm {run.proposal_id}", style="#aab5a8")
+            self.write(self._render_status_text(say("PROPOSAL", "ПРЕДЛОЖЕНИЕ") + f" {run.proposal_id}", rows or [say("Candidates · none", "Кандидаты · нет")]), style="#dce7df")
+            self.write(say("Check the list and confirm it yourself", "Проверь список и подтверди вручную") + f": /confirm {run.proposal_id}", style="#aab5a8")
         if run.analysis_id:
             analysis = orchestrator.toolbox().get_analysis(run.analysis_id)
-            self.write("ФАКТЫ", style="#dce7df")
+            self.write(say("FACTS", "ФАКТЫ"), style="#dce7df")
             for item in analysis.facts:
                 self.write(f"  • {item}", style="#aab5a8")
-            for title, rows in (("РАСЧЁТЫ", analysis.calculations), ("ГИПОТЕЗЫ", analysis.hypotheses), ("СЛЕДУЮЩИЕ ШАГИ", analysis.next_actions), ("НЕИЗВЕСТНО", analysis.unknowns)):
+            for title, rows in ((say("CALCULATIONS", "РАСЧЁТЫ"), analysis.calculations), (say("HYPOTHESES", "ГИПОТЕЗЫ"), analysis.hypotheses), (say("NEXT STEPS", "СЛЕДУЮЩИЕ ШАГИ"), analysis.next_actions), (say("UNKNOWN", "НЕИЗВЕСТНО"), analysis.unknowns)):
                 if rows:
                     self.write(title, style="#dce7df")
                     for item in rows:
                         self.write(f"  • {item}", style="#aab5a8")
-            self.write("РЕКОМЕНДАЦИЯ", style="#dce7df")
+            self.write(say("RECOMMENDATION", "РЕКОМЕНДАЦИЯ"), style="#dce7df")
             self.write(f"  {analysis.recommendation}", style="#aab5a8")
         for limitation in run.limitations:
-            self.write(f"ОГРАНИЧЕНИЕ · {limitation}", style="#8e988d")
+            self.write(say("LIMITATION", "ОГРАНИЧЕНИЕ") + f" · {limitation}", style="#8e988d")
 
     def _active_model(self) -> str | None:
         return AgentSettings.from_env().model or load_model_setting()
@@ -452,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source", choices=("live", "simulated"), default="live")
     parser.add_argument("--db", type=Path, default=None, help="optional database path; source switching is disabled when set")
     args = parser.parse_args(argv)
-    activate_user_settings()
+    model_cli.use_saved_settings()
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     if args.db is not None:
         args.db.parent.mkdir(parents=True, exist_ok=True)

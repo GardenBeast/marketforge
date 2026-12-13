@@ -11,6 +11,7 @@ import truststore
 
 from marketforge.domain import Candidate, Observation, SourceError
 from marketforge.domain.models import DataMode
+from marketforge.language import say
 from marketforge.sources.base import PageContent
 from marketforge.sources.parser import extract_market_metrics, parse_page, parse_search_results
 from marketforge.sources.security import validate_public_http_url
@@ -49,7 +50,7 @@ class PublicSearchConnector:
 
     def search(self, query: str, limit: int = 10) -> list[Candidate]:
         if not query.strip():
-            raise SourceError("Пустой поисковый запрос")
+            raise SourceError(say("The search query is empty", "Пустой поисковый запрос"))
         url = f"https://lite.duckduckgo.com/lite/?q={quote_plus(query)}"
         request = Request(url, headers={"User-Agent": "MarketForge/0.1 (+public market research)"})
         try:
@@ -57,12 +58,12 @@ class PublicSearchConnector:
                 status = getattr(response, "status", 200)
                 body = response.read().decode("utf-8", errors="replace")
         except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
-            raise SourceError(f"Публичный поиск недоступен: {type(exc).__name__}: {exc}") from None
+            raise SourceError(say("The public search is not available", "Публичный поиск недоступен") + f": {type(exc).__name__}: {exc}") from None
         if status >= 400:
-            raise SourceError(f"Публичный поиск вернул HTTP {status}")
+            raise SourceError(say("The public search answered", "Публичный поиск вернул") + f" HTTP {status}")
         results = parse_search_results(body, datetime.now(timezone.utc))
         if not results:
-            raise SourceError("Поиск вернул 0 распознанных результатов; возможно, изменилась разметка или включена защита от автоматических запросов")
+            raise SourceError(say("The search returned 0 results we could read; its markup may have changed, or protection from automated requests is on", "Поиск вернул 0 распознанных результатов; возможно, изменилась разметка или включена защита от автоматических запросов"))
         return results[:max(1, limit)]
 
     def fetch_candidate(self, candidate: Candidate) -> Observation:
@@ -97,9 +98,9 @@ class PublicSearchConnector:
             with self.opener(request, timeout=self.timeout) as response:
                 body = _read(response).decode("utf-8", errors="replace")
         except HTTPError as exc:
-            raise SourceError(f"Сайт отказал в доступе: HTTP {exc.code}") from None
+            raise SourceError(say("The site refused access", "Сайт отказал в доступе") + f": HTTP {exc.code}") from None
         except (URLError, TimeoutError, OSError, ValueError) as exc:
-            raise SourceError(f"Страница недоступна: {type(exc).__name__}") from None
+            raise SourceError(say("The page is not available", "Страница недоступна") + f": {type(exc).__name__}") from None
         page = parse_page(body, url)
         return PageContent(url=url, title=page.title, text=page.text, links=page.links, metrics=page.metrics, price_source=page.price_source, observed_at=datetime.now(timezone.utc))
 
@@ -108,15 +109,15 @@ class PublicSearchConnector:
 
         host = urlparse(candidate.url).hostname
         if not host:
-            raise SourceError(f"Некорректный URL кандидата: {candidate.url}") from direct_error
+            raise SourceError(say("The URL of the candidate is wrong", "Некорректный URL кандидата") + f": {candidate.url}") from direct_error
         try:
             query_terms = " ".join(candidate.name.split()[:5])
             results = self.search(f"{host} {query_terms}", limit=8)
         except SourceError as search_error:
-            raise SourceError(f"Страница заблокировала сбор ({direct_error}); поиск по её сниппету тоже недоступен ({search_error})") from search_error
+            raise SourceError(say(f"The page blocked collection ({direct_error}); its search snippet is not available either ({search_error})", f"Страница заблокировала сбор ({direct_error}); поиск по её сниппету тоже недоступен ({search_error})")) from search_error
         matching = [item for item in results if (urlparse(item.url).hostname or "") == host or (urlparse(item.url).hostname or "").endswith("." + host)]
         if not matching:
-            raise SourceError(f"Страница заблокировала сбор ({direct_error}); свежий сниппет для домена {host} не найден") from direct_error
+            raise SourceError(say(f"The page blocked collection ({direct_error}); there is no fresh snippet for {host}", f"Страница заблокировала сбор ({direct_error}); свежий сниппет для домена {host} не найден")) from direct_error
         item = matching[0]
         metrics = extract_market_metrics(item.snippet)
         evidence_id = f"ev:{sha256((candidate.id + item.snippet + item.observed_at.isoformat()).encode()).hexdigest()[:16]}"

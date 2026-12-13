@@ -11,6 +11,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from marketforge.language import say
+
 TASK_NAME = "MarketForgeMonitor"
 CRON_MARK = f"# {TASK_NAME}"
 INTERVALS = (1, 2, 3, 4, 6, 8, 12, 24)
@@ -26,7 +28,7 @@ class ScheduleCommand:
     @property
     def shown(self) -> str:
         shown = self.cron_line or subprocess.list2cmdline(self.argv)
-        return f"{shown}\n\nФайл {self.script[0]}:\n{self.script[1]}" if self.script else shown
+        return f"{shown}\n\n{say('File', 'Файл')} {self.script[0]}:\n{self.script[1]}" if self.script else shown
 
 
 def _job_argv(db: Path, source: str, env_file: Path | None, reports: Path, python: str) -> list[str]:
@@ -38,7 +40,7 @@ def _job_argv(db: Path, source: str, env_file: Path | None, reports: Path, pytho
 
 def install_command(*, hours: int, db: Path, source: str, env_file: Path | None, reports: Path, python: str | None = None, platform: str | None = None) -> ScheduleCommand:
     if hours not in INTERVALS:
-        raise ValueError(f"Интервал должен быть одним из: {', '.join(map(str, INTERVALS))} часов")
+        raise ValueError(say("The interval in hours must be one of: ", "Интервал в часах должен быть одним из: ") + ", ".join(map(str, INTERVALS)))
     job = _job_argv(db, source, env_file, reports, python or sys.executable)
     if (platform or sys.platform) == "win32":
         when = ["/SC", "DAILY", "/MO", "1"] if hours == 24 else ["/SC", "HOURLY", "/MO", str(hours)]

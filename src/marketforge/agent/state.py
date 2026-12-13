@@ -14,6 +14,7 @@ from typing import Iterator
 from uuid import uuid4
 
 from marketforge.domain import NotFound
+from marketforge.language import say
 from marketforge.domain.agent_models import (
     AgentRun, AgentStep, Notification, RelevanceAssessment, WatchlistProposal,
 )
@@ -76,7 +77,7 @@ class AgentState:
         with self._tx() as db:
             row = db.execute("SELECT payload FROM agent_runs WHERE id=?", (run_id,)).fetchone()
         if row is None:
-            raise NotFound(f"Запуск {run_id} не найден")
+            raise NotFound(say(f"Run {run_id} was not found", f"Запуск {run_id} не найден"))
         return AgentRun.model_validate_json(row["payload"])
 
     def list_runs(self, limit: int = 20) -> list[AgentRun]:
@@ -91,7 +92,7 @@ class AgentState:
             for row in db.execute("SELECT payload FROM agent_runs WHERE started_at < ?", (border,)).fetchall():
                 run = AgentRun.model_validate_json(row["payload"])
                 if run.status == "running":
-                    run = run.model_copy(update={"status": "failed", "error": "Процесс был прерван до завершения", "finished_at": now_utc()})
+                    run = run.model_copy(update={"status": "failed", "error": say("The process was stopped before it finished", "Процесс был прерван до завершения"), "finished_at": now_utc()})
                     db.execute("UPDATE agent_runs SET payload=? WHERE id=?", (run.model_dump_json(), run.id))
 
     def add_step(self, step: AgentStep) -> AgentStep:
@@ -129,7 +130,7 @@ class AgentState:
         with self._tx() as db:
             row = db.execute("SELECT payload FROM agent_proposals WHERE id=?", (proposal_id,)).fetchone()
         if row is None:
-            raise NotFound(f"Предложение {proposal_id} не найдено")
+            raise NotFound(say(f"Proposal {proposal_id} was not found", f"Предложение {proposal_id} не найдено"))
         return WatchlistProposal.model_validate_json(row["payload"])
 
     def list_proposals(self, status: str | None = None) -> list[WatchlistProposal]:

@@ -7,10 +7,13 @@ from typing import Any, Iterable
 
 _REFS = re.compile(r"\b(?:ev|candidate|analysis|snapshot|run|proposal):[\w:.\-]+")
 _DATES = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?|\b\d{1,2}\.\d{1,2}\.\d{2,4}\b|\b\d{1,2}:\d{2}\b")
-_NUMBER = re.compile(r"(?<![\w.,])\d{1,3}(?:[   ]\d{3})+(?:[.,]\d+)?|(?<![\w.,])\d+(?:[.,]\d+)?")
+_THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")  # English style: 6,990 or 1,234.5
+_NUMBER = re.compile(r"(?<![\w.,])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,])|(?<![\w.,])\d{1,3}(?:[   ]\d{3})+(?:[.,]\d+)?|(?<![\w.,])\d+(?:[.,]\d+)?")
 
 
 def _parse(token: str) -> tuple[float, int]:
+    if _THOUSANDS.fullmatch(token):
+        token = token.replace(",", "")
     token = re.sub(r"[   ]", "", token).replace(",", ".")
     return float(token), len(token.split(".")[1]) if "." in token else 0
 

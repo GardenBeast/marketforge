@@ -77,6 +77,10 @@ Run `uv run marketforge --source simulated` for a separate fictional-market data
 
 The `marketforge` command uses a compact scrolling terminal workspace with a persistent project summary, command history, clear run status and a normal prompt. Profile, provider/model, endpoint and hidden-key setup reuse the saved local settings and OS credential manager. The earlier fullscreen Textual app remains available in the source but is not the installed launcher.
 
+Inside the app, `/model` shows all providers, `/model google:<model>` switches and checks the connection at once, and each provider keeps its own key. `/base-url off` removes an address of your own. Ctrl+C stops the current run, not the app.
+
+Screens and reports are in English by default. `MARKETFORGE_LANGUAGE=русский` switches both to Russian; any other language changes only the reports. Put it into `--env-file` for scheduled runs: a scheduler does not see the variables of your terminal. The Textual app, `marketforge-cli` and the rules the agent reads are still in Russian.
+
 `marketforge-agent` remains the headless agent CLI; `marketforge-cli` or `python -m marketforge.cli` remains the earlier rule-based CLI.
 
 ### Three modes, never mixed
@@ -112,7 +116,7 @@ The key is typed hidden, kept in the OS credential storage under the name of its
 With a model chosen above, `--env-file .env` is optional in these commands.
 
 ```bash
-uv run marketforge-agent --source simulated profile --name "Sever" --product "женская зимняя куртка" --niche "женская верхняя одежда" --unit-cost 3100 --current-price 6790 --goal "маржа не ниже 50%"
+uv run marketforge-agent --source simulated profile --name "Sever" --product "winter jacket for women" --niche "outerwear for women" --region Russia --unit-cost 3100 --current-price 6790 --goal "margin of at least 50%"
 uv run marketforge-agent --source simulated --env-file .env research
 uv run marketforge-agent --source simulated confirm <proposal id printed by research>
 uv run marketforge-agent --source simulated --env-file .env monitor   # first snapshot, the baseline

@@ -17,6 +17,7 @@ def isolated_user(tmp_path, monkeypatch):
         # setenv first: code under test may write these, and monkeypatch must then restore the original state.
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
+    monkeypatch.setenv("MARKETFORGE_LANGUAGE", "русский")  # most texts in the tests are Russian; test_language.py covers English
     secrets: dict[tuple[str, str], str] = {}
     monkeypatch.setattr("keyring.get_password", lambda service, account: secrets.get((service, account)))
     monkeypatch.setattr("keyring.set_password", lambda service, account, value: secrets.__setitem__((service, account), value))

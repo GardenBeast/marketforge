@@ -9,6 +9,8 @@ from pathlib import Path
 import keyring
 from dotenv import dotenv_values, load_dotenv
 
+from marketforge.language import say
+
 SERVICE_NAME = "MarketForge"
 KEYRING_ACCOUNT = "provider-api-key"
 _SETTINGS = {
@@ -25,7 +27,7 @@ def _get_secret() -> str | None:
     try:
         return keyring.get_password(SERVICE_NAME, KEYRING_ACCOUNT)
     except Exception:
-        raise SecretStoreUnavailable("Системное хранилище учётных данных недоступно") from None
+        raise SecretStoreUnavailable(say("The credential storage of the system is not available", "Системное хранилище учётных данных недоступно")) from None
 
 
 def config_directory() -> Path:
@@ -101,7 +103,7 @@ def save_user_settings(**updates: str | None) -> Path:
                     except keyring.errors.PasswordDeleteError:
                         pass
             except Exception:
-                raise SecretStoreUnavailable("Не удалось сохранить ключ в системном хранилище учётных данных") from None
+                raise SecretStoreUnavailable(say("The key could not be saved in the credential storage of the system", "Не удалось сохранить ключ в системном хранилище учётных данных")) from None
         elif value is not None:
             values[name] = value or None
 

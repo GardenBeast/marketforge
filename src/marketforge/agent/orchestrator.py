@@ -25,6 +25,7 @@ from marketforge.domain import AgentUnavailable, InvalidInput, MarketForgeError,
 from marketforge.domain.agent_models import (
     AgentRun, AgentStep, AnalysisDraft, ResearchOutcome, RunKind, RunStatus, Watchlist,
 )
+from marketforge.language import say
 from marketforge.workflows.scan import run_market_scan
 
 from .grounding import ungrounded_numbers
@@ -42,40 +43,43 @@ def summarize(tool: str, data: Any) -> str:
     if not isinstance(data, dict):
         return str(data)[:300]
     if "hits" in data:
-        return f"{len(data['hits'])} результатов: " + ", ".join(dict.fromkeys(hit["host"] for hit in data["hits"]))
+        return say(f"{len(data['hits'])} results: ", f"{len(data['hits'])} результатов: ") + ", ".join(dict.fromkeys(hit["host"] for hit in data["hits"]))
     if "untrusted_text" in data:
-        return f"прочитано: {data['title']}" if data["status"] == "ok" else f"страница закрыта: {data['limitations'][0]}"
+        return say("read: ", "прочитано: ") + data["title"] if data["status"] == "ok" else say("page is closed: ", "страница закрыта: ") + data["limitations"][0]
     if tool == "validate_candidate_relevance":
-        same = f", тот же бизнес, что {data['same_business_as']}" if data.get("same_business_as") else ""
-        return f"{data['business_name']}: relevant={data['relevant']}, {data['entity_type']}, уверенность {data['confidence']}{same}"
+        same = say(", same business as ", ", тот же бизнес, что ") + data["same_business_as"] if data.get("same_business_as") else ""
+        return f"{data['business_name']}: relevant={data['relevant']}, {data['entity_type']}, {say('confidence', 'уверенность')} {data['confidence']}{same}"
     if "baseline_available" in data:
         if not data["baseline_available"]:
-            return "первый срез, сравнивать не с чем"
-        return "; ".join(f"{item['entity_name']}: {item['metric']} {item['before']} → {item['after']} ({item['delta_pct']}%)" for item in data["changes"]) or "изменений выше порога нет"
+            return say("first snapshot, nothing to compare with", "первый срез, сравнивать не с чем")
+        return "; ".join(f"{item['entity_name']}: {item['metric']} {item['before']} → {item['after']} ({item['delta_pct']}%)" for item in data["changes"]) or say("no changes above the threshold", "изменений выше порога нет")
     if tool == "propose_watchlist":
-        return f"{data['id']}: предложено {len(data['candidate_ids'])}, ждёт решения человека"
+        count = len(data["candidate_ids"])
+        return f"{data['id']}: " + say(f"{count} proposed, waiting for a human decision", f"предложено {count}, ждёт решения человека")
     if "snapshot" in data:
         rows = data["snapshot"]["observations"]
-        return f"срез рынка, наблюдений: {len(rows)}" + (": " + ", ".join(f"{item['entity_name']} {_money(item['price'])}" for item in rows) if rows else "")
+        return say("market snapshot, observations: ", "срез рынка, наблюдений: ") + str(len(rows)) + (": " + ", ".join(f"{item['entity_name']} {_money(item['price'])}" for item in rows) if rows else "")
     if tool == "get_business_profile":
-        return f"{data['name']}: {data['product']}, цена {_money(data['current_price'])}, себестоимость {_money(data['unit_cost'])}"
+        return f"{data['name']}: {data['product']}, {say('price', 'цена')} {_money(data['current_price'])}, {say('unit cost', 'себестоимость')} {_money(data['unit_cost'])}"
     if tool == "get_watchlist":
-        return f"под наблюдением {len(data['items'])}: " + ", ".join(item["name"] for item in data["items"])
+        return say(f"watching {len(data['items'])}: ", f"под наблюдением {len(data['items'])}: ") + ", ".join(item["name"] for item in data["items"])
     if tool == "list_candidates":
-        return f"известно кандидатов: {len(data['candidates'])}"
+        return say("known candidates: ", "известно кандидатов: ") + str(len(data["candidates"]))
     if tool == "get_price_history":
         return f"{data['entity_name']}: " + " → ".join(_money(item["price"]) for item in data["points"])
     if tool == "calculate_business_impact":
-        return f"медиана цен {_money(data['market_median_price'])}; " + ", ".join(f"{item['label']}: маржа {item['margin_pct']}%" for item in data["suggested_scenarios"])
+        return say("median price ", "медиана цен ") + f"{_money(data['market_median_price'])}; " + ", ".join(f"{item['label']}: {say('margin', 'маржа')} {item['margin_pct']}%" for item in data["suggested_scenarios"])
     if tool == "calculate_price_scenarios":
-        return "; ".join(f"{item['label']} ({_money(item['price'])}): маржа {item['margin_pct']}%" for item in data["scenarios"])
+        return "; ".join(f"{item['label']} ({_money(item['price'])}): {say('margin', 'маржа')} {item['margin_pct']}%" for item in data["scenarios"])
     if tool == "get_evidence":
-        return f"открыто источников: {len(data['evidence'])}: " + ", ".join(dict.fromkeys(item["source_url"] or item["source_id"] for item in data["evidence"]))
+        return say("sources opened: ", "открыто источников: ") + f"{len(data['evidence'])}: " + ", ".join(dict.fromkeys(item["source_url"] or item["source_id"] for item in data["evidence"]))
     return json.dumps(data, ensure_ascii=False)[:300]
 
 
 def _money(value: float | None) -> str:
-    return "цена неизвестна" if value is None else f"{value:,.0f} ₽".replace(",", " ")
+    if value is None:
+        return say("unknown", "цена неизвестна")
+    return say(f"{value:,.0f} ₽", f"{value:,.0f} ₽".replace(",", " "))
 
 
 class Journal:
@@ -109,7 +113,7 @@ def _journal_rejected_answers(journal: Journal, messages: list[Any]) -> None:
             continue
         # Validation errors carry the whole rejected input, so only the place and the reason are kept.
         why = part.content if isinstance(part.content, str) else "; ".join(f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in part.content if isinstance(item, dict))
-        journal.record(actor="system", tool="check_answer", args={}, ok=False, summary=f"ответ возвращён на доработку: {why}", started=time.monotonic())
+        journal.record(actor="system", tool="check_answer", args={}, ok=False, summary=say("answer sent back for correction: ", "ответ возвращён на доработку: ") + why, started=time.monotonic())
 
 
 class _JournaledToolset(WrapperToolset):
@@ -141,20 +145,25 @@ def describe_failure(exc: BaseException) -> tuple[RunStatus, str]:
     """Status and a message without provider payloads, which may echo keys or prompts."""
     if isinstance(exc, AgentUnavailable):
         return "agent_unavailable", str(exc)
+    if isinstance(exc, KeyboardInterrupt):
+        return "failed", say("Stopped by the user", "Остановлено пользователем")
     if isinstance(exc, (TimeoutError, RunTimedOut)):
-        return "timed_out", "Время запуска вышло"
+        return "timed_out", say("The time of the run is over", "Время запуска вышло")
     if isinstance(exc, UsageLimitExceeded):
-        return "budget_exhausted", "Бюджет шагов или токенов исчерпан раньше, чем агент закончил"
+        return "budget_exhausted", say("The budget of steps or tokens ran out before the agent finished", "Бюджет шагов или токенов исчерпан раньше, чем агент закончил")
     if isinstance(exc, ModelHTTPError):
-        hint = {401: "ключ не принят", 403: "нет доступа", 404: "модель не найдена", 429: "превышен лимит запросов"}.get(exc.status_code, "сбой провайдера")
-        return "agent_unavailable", f"Провайдер LLM ответил HTTP {exc.status_code}: {hint}"
+        hint = {
+            401: say("the key was not accepted", "ключ не принят"), 403: say("no access", "нет доступа"),
+            404: say("the model was not found", "модель не найдена"), 429: say("the request limit is reached", "превышен лимит запросов"),
+        }.get(exc.status_code, say("provider failure", "сбой провайдера"))
+        return "agent_unavailable", say("The LLM provider answered", "Провайдер LLM ответил") + f" HTTP {exc.status_code}: {hint}"
     if isinstance(exc, (ModelAPIError, UserError)):
-        return "agent_unavailable", f"Провайдер LLM недоступен ({type(exc).__name__})"
+        return "agent_unavailable", say("The LLM provider is not available", "Провайдер LLM недоступен") + f" ({type(exc).__name__})"
     if isinstance(exc, UnexpectedModelBehavior):
-        return "invalid_output", "LLM не дала ответа, который проходит проверку"
+        return "invalid_output", say("The LLM gave no answer that passes the checks", "LLM не дала ответа, который проходит проверку")
     if isinstance(exc, MarketForgeError):
         return "failed", str(exc)
-    return "failed", f"Внутренняя ошибка: {type(exc).__name__}"
+    return "failed", say("Internal error: ", "Внутренняя ошибка: ") + type(exc).__name__
 
 
 class AgentOrchestrator:
@@ -188,20 +197,20 @@ class AgentOrchestrator:
             def check(outcome: ResearchOutcome) -> ResearchOutcome:
                 session = box.session
                 if session.searches < min(MIN_SEARCHES, self.settings.max_searches):
-                    raise ModelRetry("Сделай хотя бы ещё один поиск с другим запросом, потом заканчивай")
+                    raise ModelRetry(say("Make at least one more search with a different query, then finish", "Сделай хотя бы ещё один поиск с другим запросом, потом заканчивай"))
                 if outcome.enough_candidates and session.proposal_id is None:
-                    raise ModelRetry("enough_candidates=true, но предложения нет: вызови propose_watchlist или поставь false")
+                    raise ModelRetry(say("enough_candidates=true, but there is no proposal: call propose_watchlist or set false", "enough_candidates=true, но предложения нет: вызови propose_watchlist или поставь false"))
                 bad = ungrounded_numbers([outcome.summary], session.numbers)
                 if bad:
-                    raise ModelRetry(f"Этих чисел не возвращал ни один инструмент: {', '.join(bad)}. Убери их из summary")
+                    raise ModelRetry(say(f"No tool returned these numbers: {', '.join(bad)}. Remove them from summary", f"Этих чисел не возвращал ни один инструмент: {', '.join(bad)}. Убери их из summary"))
                 return outcome
 
-            outcome = self._loop(run, agent, journal, f"Цель пользователя: {goal}\nНайди конкурентов для наблюдения и предложи watchlist.", self.settings.timeout_seconds)
+            outcome = self._loop(run, agent, journal, say(f"Goal of the user: {goal}\nFind competitors to watch and propose a watchlist.", f"Цель пользователя: {goal}\nНайди конкурентов для наблюдения и предложи watchlist."), self.settings.timeout_seconds)
             run.proposal_id = box.session.proposal_id
             run.summary = outcome.summary
-            run.limitations = [outcome.stop_reason, *outcome.unknowns, *([f"Вопрос к пользователю: {outcome.question_to_user}"] if outcome.question_to_user else [])]
+            run.limitations = [outcome.stop_reason, *outcome.unknowns, *([say("Question to you: ", "Вопрос к пользователю: ") + outcome.question_to_user] if outcome.question_to_user else [])]
             return self._finish(run, "needs_confirmation" if run.proposal_id else "insufficient_data")
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt) as exc:
             # A proposal made before the failure is still the agent's own validated work.
             run.proposal_id = box.session.proposal_id
             return self._fail(run, exc)
@@ -210,7 +219,7 @@ class AgentOrchestrator:
         """Observe the watchlist, then let the agent explain what changed. Same code for manual and scheduled runs."""
         run, box, journal = self._start("monitor", question, trigger)
         if not self.state.acquire_lock(MONITOR_LOCK, run.id, self._lock_ttl):
-            run.error = "Другой запуск ещё идёт"
+            run.error = say("Another run is still going", "Другой запуск ещё идёт")
             return self._finish(run, "skipped_locked")
         deadline = time.monotonic() + self.settings.timeout_seconds
         try:
@@ -218,7 +227,7 @@ class AgentOrchestrator:
             scan = self._collect(box, journal, deadline)
             run.limitations = list(scan.limitations)
             if not scan.snapshot.observations:
-                run.summary = "Ни один источник не ответил. Анализ не выполнялся."
+                run.summary = say("No source answered. There was no analysis.", "Ни один источник не ответил. Анализ не выполнялся.")
                 return self._finish(run, "insufficient_data")
             # From here on the snapshot is stored: an LLM outage never costs market history.
             run.snapshot_id = scan.snapshot.id
@@ -234,16 +243,20 @@ class AgentOrchestrator:
                 nonlocal compared
                 compared = compared or any(step.tool == "get_changes" and step.ok for step in self.state.list_steps(run.id))
                 if not compared:
-                    raise ModelRetry("Сначала вызови get_changes: без него неизвестно, что изменилось")
+                    raise ModelRetry(say("Call get_changes first: without it nobody knows what changed", "Сначала вызови get_changes: без него неизвестно, что изменилось"))
                 try:
                     box.check_draft(draft)
                 except InvalidInput as exc:
                     raise ModelRetry(str(exc)) from None
                 return draft
 
-            prompt = f"Вопрос пользователя: {question}\nСвежий срез рынка уже снят ({len(scan.snapshot.observations)} наблюдений). Разберись, что изменилось, почему это возможно и что это значит для бизнеса."
+            count = len(scan.snapshot.observations)
+            prompt = say(
+                f"Question of the user: {question}\nA fresh market snapshot is already taken ({count} observations). Find out what changed, why it may have happened and what it means for the business.",
+                f"Вопрос пользователя: {question}\nСвежий срез рынка уже снят ({count} наблюдений). Разберись, что изменилось, почему это возможно и что это значит для бизнеса.",
+            )
             if scan.limitations:
-                prompt += "\nОграничения среза: " + " ".join(scan.limitations)
+                prompt += say("\nLimits of the snapshot: ", "\nОграничения среза: ") + " ".join(scan.limitations)
             draft = self._loop(run, agent, journal, prompt, deadline - time.monotonic())
             run.summary = draft.title
             try:
@@ -252,7 +265,7 @@ class AgentOrchestrator:
                 run.limitations += draft.unknowns
             self.state.mark_reviewed(scan.snapshot.id)
             return self._finish(run, "completed" if draft.enough_evidence and run.analysis_id else "insufficient_data")
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt) as exc:
             return self._fail(run, exc)
         finally:
             self.state.release_lock(MONITOR_LOCK, run.id)
@@ -261,25 +274,25 @@ class AgentOrchestrator:
         """Human decision. Deliberately not a tool: neither the agent nor an MCP client can call it."""
         proposal = self.state.get_proposal(proposal_id)
         if proposal.status != "pending":
-            raise InvalidInput(f"Предложение уже обработано: {proposal.status}")
+            raise InvalidInput(say("The proposal is already decided: ", "Предложение уже обработано: ") + proposal.status)
         chosen = proposal.candidate_ids if keep is None else list(dict.fromkeys(keep))
         extra = set(chosen) - set(proposal.candidate_ids)
         if not chosen or extra:
-            raise InvalidInput(f"Выбери кандидатов из предложения; лишние: {', '.join(sorted(extra)) or 'список пуст'}")
+            raise InvalidInput(say("Choose candidates from the proposal; not in it: ", "Выбери кандидатов из предложения; лишние: ") + (", ".join(sorted(extra)) or say("the list is empty", "список пуст")))
         started = time.monotonic()
         box = self._box(RunSession(proposal.run_id))
         with box._repo() as repo:
             repo.save_watchlist(chosen)
         self.state.save_proposal(proposal.model_copy(update={"status": "confirmed", "decided_at": now_utc()}))
-        self._decided(proposal.run_id, box, "confirm_watchlist", {"candidate_ids": chosen}, f"человек подтвердил {len(chosen)} из {len(proposal.candidate_ids)}", started)
+        self._decided(proposal.run_id, box, "confirm_watchlist", {"candidate_ids": chosen}, say(f"a human confirmed {len(chosen)} of {len(proposal.candidate_ids)}", f"человек подтвердил {len(chosen)} из {len(proposal.candidate_ids)}"), started)
         return box.get_watchlist()
 
     def reject(self, proposal_id: str) -> None:
         proposal = self.state.get_proposal(proposal_id)
         if proposal.status != "pending":
-            raise InvalidInput(f"Предложение уже обработано: {proposal.status}")
+            raise InvalidInput(say("The proposal is already decided: ", "Предложение уже обработано: ") + proposal.status)
         self.state.save_proposal(proposal.model_copy(update={"status": "rejected", "decided_at": now_utc()}))
-        self._decided(proposal.run_id, self._box(RunSession(proposal.run_id)), "reject_watchlist", {}, "человек отклонил предложение", time.monotonic())
+        self._decided(proposal.run_id, self._box(RunSession(proposal.run_id)), "reject_watchlist", {}, say("a human rejected the proposal", "человек отклонил предложение"), time.monotonic())
 
     # ---- internals ----
 
@@ -323,7 +336,11 @@ class AgentOrchestrator:
         run.provider = self.settings.model if self._model is None else f"{model.system}:{model.model_name}"
         self.state.save_run(run)
         specs = [item for item in tool_registry(box) if phase in item.used_by]
-        instructions = f"{load_skill()}\n\nСейчас: {'поиск конкурентов' if phase == 'research' else 'анализ изменений'}. Язык всех текстов для пользователя: {self.settings.language}. Когда данных достаточно, сразу сдай итог вызовом инструмента с результатом: обычный текст не принимается, повторно собирать те же данные не нужно."
+        now = say("looking for competitors", "поиск конкурентов") if phase == "research" else say("analysis of changes", "анализ изменений")
+        instructions = f"{load_skill()}\n\n" + say(
+            f"Now: {now}. Write every text for the user in this language: {self.settings.language}. When there is enough data, hand in the result with the result tool at once: plain text is not accepted, and there is no need to collect the same data again.",
+            f"Сейчас: {now}. Язык всех текстов для пользователя: {self.settings.language}. Когда данных достаточно, сразу сдай итог вызовом инструмента с результатом: обычный текст не принимается, повторно собирать те же данные не нужно.",
+        )
         return Agent(model, output_type=output_type, instructions=instructions, toolsets=[_toolset(specs, journal)], retries=4)
 
     def _loop(self, run: AgentRun, agent: Agent, journal: Journal, prompt: str, seconds: float) -> Any:
@@ -345,8 +362,11 @@ class AgentOrchestrator:
         run.status, run.finished_at = status, now_utc()
         return self.state.save_run(run)
 
-    def _fail(self, run: AgentRun, exc: Exception) -> AgentRun:
+    def _fail(self, run: AgentRun, exc: BaseException) -> AgentRun:
         status, message = ("insufficient_data", str(exc)) if isinstance(exc, NoData) else describe_failure(exc)
         run.error = message
-        run.summary = "Агентный анализ не выполнен." + (" Срез рынка сохранён." if run.snapshot_id else "")
-        return self._finish(run, status)
+        run.summary = say("The agent did not finish the analysis.", "Агентный анализ не выполнен.") + (say(" The market snapshot is saved.", " Срез рынка сохранён.") if run.snapshot_id else "")
+        self._finish(run, status)
+        if isinstance(exc, KeyboardInterrupt):
+            raise exc                         # the run is closed in the journal; what to do next is up to the caller
+        return run

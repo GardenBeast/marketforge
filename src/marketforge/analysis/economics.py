@@ -1,6 +1,7 @@
 from statistics import median as _median
 
 from marketforge.domain import BusinessImpact, BusinessProfile
+from marketforge.language import say
 
 
 def calculate_business_impact(profile: BusinessProfile, market_prices: list[float], evidence_refs: list[str] | None = None) -> BusinessImpact:
@@ -15,7 +16,7 @@ def calculate_business_impact(profile: BusinessProfile, market_prices: list[floa
         if margin is None:
             continue
         scenarios.append({"label": "current" if price == profile.current_price else "market_median", "price": price, "unit_margin": margin, "margin_pct": round(margin / price * 100, 2) if price else 0.0})
-    assumptions = ["Перечень цен — наблюдаемые значения доступных кандидатов, а не оценка всего рынка."]
+    assumptions = [say("The prices are observed values of the available candidates, not an estimate of the whole market.", "Перечень цен — наблюдаемые значения доступных кандидатов, а не оценка всего рынка.")]
     if profile.unit_cost is None:
-        assumptions.append("Себестоимость не задана: маржа не рассчитана.")
+        assumptions.append(say("No unit cost is set: margin is not calculated.", "Себестоимость не задана: маржа не рассчитана."))
     return BusinessImpact(market_median_price=median, current_price=profile.current_price, current_unit_margin=current_margin, suggested_scenarios=scenarios, assumptions=assumptions, evidence_refs=evidence_refs or [])

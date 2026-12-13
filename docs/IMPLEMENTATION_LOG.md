@@ -82,12 +82,7 @@ Problems found, each fixed with a regression test:
 - A local model invented a competitor, "Ullrich". Its invented price was refused, but the sentence "Ullrich did not change its price" reached the saved analysis with a real source attached. Names in Latin letters inside Russian titles, facts and calculations must now come from tool results. Replayed over the three saved answers of that model, the rule finds "Ullrich" and nothing else. English reports and names in Cyrillic are not checked.
 - The answer check named one mistake per attempt, and a run has only a few attempts. It now lists the wrong names and numbers of an answer together.
 
-For the terminal UI, not changed here:
-
-- `/model` accepts only `ollama`, `openai`, `anthropic` and `google`. The full list is `marketforge.agent.providers.PROVIDERS`.
-- `/model` keeps the old key and the old `/base-url`. `marketforge.model_cli.save_choice()` switches all three together.
-- `activate_user_settings()` mixes saved values into a model set in the environment. `marketforge.model_cli.use_saved_settings()` does not.
-- `check_connection(connect(model, base_url, key))` returns a ready message for the screen: wrong key, no network, no such model.
+Notes for the terminal UI from this branch are resolved in the integration below.
 
 Verified by running: 165 tests on macOS, Python 3.12; the real Anthropic, OpenAI, Google, OpenRouter, Groq and DeepSeek services refuse a wrong key and the reason is shown; `model check --call` with a local Ollama model (18 s); six full monitoring runs on the fictional market with the same model on a 24 GB Mac. Three completed (578, 274 and 531 s), two ended as `invalid_output` before `facts` became required, and one was stopped on purpose when swap grew by 781 MB: the run kept its snapshot and reported `agent_unavailable`. The code changed between runs, so this is not a measured success rate, and no run was made after the name check was added.
 
@@ -96,3 +91,20 @@ Verified in clean environments: the suite on Python 3.11 and 3.13, before the na
 Known weakness: the checks prove that a number or a name came from a tool, not that it is explained correctly. One answer called a 15.9% change in required sales volume "revenue"; price scenarios now carry their meaning in words to make this less likely.
 
 Not verified: any cloud model with a valid key, the credential storage with a real key, Windows.
+
+## Integration (2026-12-13, branch `integration/final`)
+
+`nightwork-andrew` (`70cbeca`) and `night/barych-core` (`cb72f61`) are merged; the only conflict was in this file. Fixed after the merge, each with a test:
+
+- Ctrl+C during a run or a form closed the app with a traceback, and the run stayed `running` in the journal. Now the command stops, the app stays, the run is closed as `failed` with the reason, and no lock is left.
+- `/model` accepted four providers of eight. An address set with `/base-url` could not be removed, which blocked Claude and Gemini, and the key of the previous provider could go to that address. Model, address and key now change together, and the connection is checked at once.
+- A command was printed up to three times with empty frames.
+- The interface was only in Russian. English is now the default for screens, journal, errors, the offline demo and the fictional market; see `marketforge/language.py`.
+- The fictional market answered only Russian queries, so an English profile found nothing. Keywords now cover both languages; addresses, numbers and events are the same.
+- The number check read "6,990" as 6.99, so a correct English report would have been refused as invented.
+
+Verified by running: 190 tests on macOS with Python 3.11, 3.12 and 3.13; the offline demo in English, all three steps; research, confirmation, two snapshots and Ctrl+C in a pseudo-terminal with a scripted model.
+
+Not verified: an English report by a real model, any cloud model with a valid key, Windows after the merge.
+
+Still in Russian: the Textual app, the old `marketforge-cli`, and the agent rules in `SKILL.md`.

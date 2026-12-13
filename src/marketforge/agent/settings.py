@@ -8,6 +8,7 @@ from pathlib import Path
 
 from marketforge.agent.providers import connect
 from marketforge.domain import AgentUnavailable
+from marketforge.language import DEFAULT, language, say
 
 SKILL_PATH = Path(__file__).with_name("skill") / "SKILL.md"
 # Chat templates of many local models (Qwen among them) reject a system message after the first turn,
@@ -27,9 +28,9 @@ def _int(name: str, default: int) -> int:
     try:
         value = int(raw)
     except ValueError:
-        raise AgentUnavailable(f"{name} должно быть целым числом") from None
+        raise AgentUnavailable(say(f"{name} must be a whole number", f"{name} должно быть целым числом")) from None
     if value < 1:
-        raise AgentUnavailable(f"{name} должно быть больше нуля")
+        raise AgentUnavailable(say(f"{name} must be greater than zero", f"{name} должно быть больше нуля"))
     return value
 
 
@@ -38,7 +39,7 @@ class AgentSettings:
     model: str | None = None            # "provider:model", see providers.PROVIDERS
     base_url: str | None = None         # any OpenAI-compatible endpoint
     api_key: str | None = field(default=None, repr=False)
-    language: str = "русский"
+    language: str = DEFAULT
     max_llm_requests: int = 20
     max_tool_calls: int = 40
     max_total_tokens: int = 300_000
@@ -54,7 +55,7 @@ class AgentSettings:
             model=os.getenv("MARKETFORGE_MODEL") or None,
             base_url=os.getenv("MARKETFORGE_BASE_URL") or None,
             api_key=os.getenv("MARKETFORGE_API_KEY") or None,
-            language=os.getenv("MARKETFORGE_LANGUAGE") or cls.language,
+            language=language(),
             max_llm_requests=_int("MARKETFORGE_MAX_LLM_REQUESTS", cls.max_llm_requests),
             max_tool_calls=_int("MARKETFORGE_MAX_TOOL_CALLS", cls.max_tool_calls),
             max_total_tokens=_int("MARKETFORGE_MAX_TOKENS", cls.max_total_tokens),
