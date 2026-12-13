@@ -61,3 +61,26 @@ Not verified: a cloud LLM provider inside the agent, `schtasks` on a real Window
 - The current `marketforge.exe` on PATH resolves to the editable install at `C:\Users\garde\.local\bin\marketforge.exe`.
 - Code tests: `uv run pytest -q` — 114 passed; `uv run python -m compileall -q src/marketforge` and `git diff --check` passed.
 - The installed command’s actual visual appearance has not been confirmed in the user’s terminal. An actual provider request was not made.
+
+## Providers and MCP audit (2026-12-13, branch `night/barych-core`)
+
+Added: `marketforge-agent model` (`show`, `list`, `set`, `check`), one provider registry in `agent/providers.py`, tests of the MCP server as a separate process.
+
+Problems found, each fixed with a regression test:
+
+- A key entered with `/key` in the app was ignored for Anthropic and Google: the agent looked only at `ANTHROPIC_API_KEY` and `GOOGLE_API_KEY`.
+- Settings saved by the app were invisible to `marketforge-agent`, and so to the scheduled job.
+- After a provider change the old key could be sent to the new provider. Keys with a known prefix are now stopped before sending, and `model set` keeps a separate key for each provider.
+- On macOS and Linux the UI tests wrote to the real `~/.config/MarketForge`, and three of them failed. `tests/conftest.py` isolates every test.
+- MCP: see section 12 of [`MCP_INTEGRATION.md`](MCP_INTEGRATION.md).
+
+For the terminal UI, not changed here:
+
+- `/model` accepts only `ollama`, `openai`, `anthropic` and `google`. The full list is `marketforge.agent.providers.PROVIDERS`.
+- `/model` keeps the old key and the old `/base-url`. `marketforge.model_cli.save_choice()` switches all three together.
+- `activate_user_settings()` mixes saved values into a model set in the environment. `marketforge.model_cli.use_saved_settings()` does not.
+- `check_connection(connect(model, base_url, key))` returns a ready message for the screen: wrong key, no network, no such model.
+
+Verified by running: 156 tests on macOS, Python 3.12; the real Anthropic, OpenAI, Google, OpenRouter, Groq and DeepSeek services refuse a wrong key and the reason is shown; `model check --call` with a local Ollama model.
+
+Not verified: any cloud model with a valid key, the credential storage with a real key, Windows.

@@ -89,7 +89,27 @@ The current app uses fullscreen Textual with a compact ASCII M header, saved bus
 
 Live and synthetic data live in separate databases by default.
 
+### Choose a model
+
+```bash
+uv run marketforge-agent model set                      # asks for provider, key and model
+uv run marketforge-agent model set groq:<model>         # the same without the first question
+uv run marketforge-agent model list openrouter          # models your key can use
+uv run marketforge-agent model check                    # is the service reachable, the key accepted, the model there; free
+uv run marketforge-agent model check --call             # plus one tiny request that proves the model can call tools
+```
+
+| Provider | Key variable | Checked so far |
+|---|---|---|
+| `anthropic`, `openai`, `google`, `openrouter`, `groq`, `deepseek` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY` or `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY` | the real service was reached and refused a wrong key; no run with a valid key yet |
+| `ollama` | none | full agent runs on a local model |
+| `custom` with `--base-url` | `MARKETFORGE_API_KEY` | tests only; HTTPS is required except on localhost |
+
+The key is typed hidden, kept in the OS credential storage under the name of its provider, and sent only to that provider. The choice is shared with the `marketforge` app and the scheduled job. `MARKETFORGE_MODEL` in the environment or in `--env-file` replaces the saved choice completely. The agent needs a model that supports tool calling.
+
 ### Try the agent
+
+With a model chosen above, `--env-file .env` is optional in these commands.
 
 ```bash
 uv run marketforge-agent --source simulated profile --name "Sever" --product "женская зимняя куртка" --niche "женская верхняя одежда" --unit-cost 3100 --current-price 6790 --goal "маржа не ниже 50%"
@@ -140,7 +160,7 @@ claude mcp add --transport http marketforge http://127.0.0.1:8000/mcp   # Claude
 
 Then ask: "What changed at my competitors and what should I do?"
 
-For a public address always add `--read-only`: it leaves 12 tools that cannot write or reach the network. Without it anyone who opens the address could write to your database. [`render.yaml`](render.yaml) describes such a server for Render. An external agent can propose a watchlist but cannot confirm it.
+For a public address always add `--read-only`: it leaves 12 tools that cannot write or reach the network. Without it anyone who opens the address could write to your database, so the server refuses to start on any other address than this computer. [`render.yaml`](render.yaml) describes such a server for Render. An external agent can propose a watchlist but cannot confirm it.
 
 ### Earlier rule-based CLI
 
