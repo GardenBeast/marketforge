@@ -60,7 +60,7 @@ What works now:
 - **Schedule:** Windows Task Scheduler or cron, with a lock, a timeout, retries, notifications and a dry run.
 - **MCP server:** the same 18 tools for any external agent, over stdio or HTTP.
 
-What does not: there is no marketplace API integration, sales estimate, market-wide coverage or sentiment analysis. Some large shops refuse automated requests; MarketForge reports that and does not work around it. The current `marketforge` command uses fullscreen Textual. A scrolling-terminal redesign is a separate unfinished experiment, not a supported interface yet.
+What does not: there is no marketplace API integration, sales estimate, market-wide coverage or sentiment analysis. Some large shops refuse automated requests; MarketForge reports that and does not work around it. `marketforge` uses a scrolling terminal workspace with persistent console output; the earlier fullscreen Textual interface remains available in the code but is not the installed entry point.
 
 
 ## Install and launch
@@ -73,9 +73,9 @@ uv run pytest -q
 uv tool install --editable .
 ```
 
-Run `marketforge --source simulated` for a separate fictional-market database, or `marketforge` for live public-page research. Type `/help` in the app for workflows. `--db <path>` selects a custom database and disables source switching.
+Run `uv run marketforge --source simulated` for a separate fictional-market database, or `uv run marketforge` for live public-page research from a source checkout. Type `/help` in the app for workflows. `--db <path>` selects a custom database and disables source switching. `uv run python demo/run_demo.py --db data/marketforge-demo.sqlite` starts the deterministic offline demo; follow the explicit-confirmation steps in [`demo/README.md`](demo/README.md).
 
-The current app uses fullscreen Textual with a compact ASCII M header, saved business context, and interactive profile/key forms. API keys are entered hidden and stored in the OS credential manager; never commit credentials. The rolling-terminal experiment is unfinished and is not used by the `marketforge` command.
+The `marketforge` command uses a compact scrolling terminal workspace with a persistent project summary, command history, clear run status and a normal prompt. Profile, provider/model, endpoint and hidden-key setup reuse the saved local settings and OS credential manager. The earlier fullscreen Textual app remains available in the source but is not the installed launcher.
 
 `marketforge-agent` remains the headless agent CLI; `marketforge-cli` or `python -m marketforge.cli` remains the earlier rule-based CLI.
 
@@ -125,10 +125,12 @@ Remove `--source simulated` to work with real public pages.
 ### Run it on a schedule
 
 ```bash
-uv run marketforge-agent --env-file .env job run --dry-run              # checks readiness, no network, no LLM
+uv run marketforge-agent --env-file .env job run --dry-run              # checks settings, no network, no LLM call
 uv run marketforge-agent --env-file .env schedule install --every 12    # prints the command, changes nothing
 uv run marketforge-agent --env-file .env schedule install --every 12 --apply
 ```
+
+The scheduled and manual `job run` commands use the same `AgentOrchestrator.monitor` path, so lock, timeout, retry and journal behavior are shared. Windows uses Task Scheduler (`schtasks`) and a generated short `.cmd` launcher; macOS/Linux use cron. The generated task only runs while the machine is awake. Inspect the printed command first: `--apply` modifies the system scheduler. A dry run verifies configuration is present, **not** that the provider endpoint or credentials can complete a real request.
 
 ### Connect your own AI agent (MCP)
 
