@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from pydantic import BaseModel
-from pydantic_ai import Agent, ModelRetry
+from pydantic_ai import Agent, ModelRetry, capture_run_messages
 from pydantic_ai.exceptions import (
     ModelAPIError, ModelHTTPError, RunTimedOut, ToolFailed, UnexpectedModelBehavior, UsageLimitExceeded, UserError,
 )
+from pydantic_ai.messages import RetryFeedbackPart, ToolReturnPart
 from pydantic_ai.toolsets import FunctionToolset, WrapperToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
@@ -97,6 +98,18 @@ class Journal:
         data = result.model_dump(mode="json") if isinstance(result, BaseModel) else result
         self.session.absorb(data)
         self.record(actor=actor, tool=tool, args=args, ok=True, summary=summarize(tool, data), started=started)
+
+
+def _journal_rejected_answers(journal: Journal, messages: list[Any]) -> None:
+    """Final answers that were sent back. Without them an "invalid_output" run gives no hint of what went wrong."""
+    for part in (part for message in messages for part in message.parts):
+        # Plain text instead of an answer comes back as feedback, a wrong answer as a retried call of the output tool.
+        wrong_answer = isinstance(part, ToolReturnPart) and part.outcome == "retried" and part.tool_name.startswith("final_result")
+        if not wrong_answer and not isinstance(part, RetryFeedbackPart):
+            continue
+        # Validation errors carry the whole rejected input, so only the place and the reason are kept.
+        why = part.content if isinstance(part.content, str) else "; ".join(f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in part.content if isinstance(item, dict))
+        journal.record(actor="system", tool="check_answer", args={}, ok=False, summary=f"ответ возвращён на доработку: {why}", started=time.monotonic())
 
 
 class _JournaledToolset(WrapperToolset):
@@ -183,7 +196,7 @@ class AgentOrchestrator:
                     raise ModelRetry(f"Этих чисел не возвращал ни один инструмент: {', '.join(bad)}. Убери их из summary")
                 return outcome
 
-            outcome = self._loop(run, agent, f"Цель пользователя: {goal}\nНайди конкурентов для наблюдения и предложи watchlist.", self.settings.timeout_seconds)
+            outcome = self._loop(run, agent, journal, f"Цель пользователя: {goal}\nНайди конкурентов для наблюдения и предложи watchlist.", self.settings.timeout_seconds)
             run.proposal_id = box.session.proposal_id
             run.summary = outcome.summary
             run.limitations = [outcome.stop_reason, *outcome.unknowns, *([f"Вопрос к пользователю: {outcome.question_to_user}"] if outcome.question_to_user else [])]
@@ -231,7 +244,7 @@ class AgentOrchestrator:
             prompt = f"Вопрос пользователя: {question}\nСвежий срез рынка уже снят ({len(scan.snapshot.observations)} наблюдений). Разберись, что изменилось, почему это возможно и что это значит для бизнеса."
             if scan.limitations:
                 prompt += "\nОграничения среза: " + " ".join(scan.limitations)
-            draft = self._loop(run, agent, prompt, deadline - time.monotonic())
+            draft = self._loop(run, agent, journal, prompt, deadline - time.monotonic())
             run.summary = draft.title
             try:
                 run.analysis_id = box.store_analysis(draft, question=question, provider=run.provider or "unknown").id
@@ -313,16 +326,19 @@ class AgentOrchestrator:
         instructions = f"{load_skill()}\n\nСейчас: {'поиск конкурентов' if phase == 'research' else 'анализ изменений'}. Язык всех текстов для пользователя: {self.settings.language}. Когда данных достаточно, сразу сдай итог вызовом инструмента с результатом: обычный текст не принимается, повторно собирать те же данные не нужно."
         return Agent(model, output_type=output_type, instructions=instructions, toolsets=[_toolset(specs, journal)], retries=4)
 
-    def _loop(self, run: AgentRun, agent: Agent, prompt: str, seconds: float) -> Any:
+    def _loop(self, run: AgentRun, agent: Agent, journal: Journal, prompt: str, seconds: float) -> Any:
         limits = UsageLimits(request_limit=self.settings.max_llm_requests, tool_calls_limit=self.settings.max_tool_calls, total_tokens_limit=self.settings.max_total_tokens)
         usage = RunUsage()
 
         async def go():
             return await asyncio.wait_for(agent.run(prompt, usage_limits=limits, usage=usage), timeout=max(seconds, 0.01))
 
+        messages: list[Any] = []
         try:
-            return asyncio.run(go()).output
+            with capture_run_messages() as messages:
+                return asyncio.run(go()).output
         finally:
+            _journal_rejected_answers(journal, messages)
             run.llm_requests, run.tool_calls, run.total_tokens = usage.requests, usage.tool_calls, usage.total_tokens
 
     def _finish(self, run: AgentRun, status: RunStatus) -> AgentRun:

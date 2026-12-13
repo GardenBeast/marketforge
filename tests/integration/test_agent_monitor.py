@@ -11,7 +11,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from marketforge.agent import AgentSettings
 from marketforge.agent.orchestrator import MONITOR_LOCK, summarize
-from marketforge.agent.state import now_utc
+from marketforge.agent.state import AgentState, now_utc
 from marketforge.domain import SourceError
 from marketforge.domain.agent_models import AgentRun, PriceScenarioInput
 from marketforge.scheduler import check_job, run_job
@@ -90,6 +90,8 @@ def test_invented_number_is_sent_back_and_the_run_fails_if_it_stays(tmp_path):
     run = orchestrator(db, scripted(*invented)).monitor("Что изменилось?")
     assert run.status == "invalid_output"
     assert run.analysis_id is None and len(_analyses(db)) == 1
+    rejected = [step for step in AgentState(db).list_steps(run.id) if step.tool == "check_answer"]
+    assert rejected and not rejected[0].ok and "37" in rejected[0].result_summary
 
     moves = [*analysis_moves(fact=lambda change: "Продажи выросли на 37%."), analysis_moves()[1]]
     fixed = orchestrator(db, scripted(*moves)).monitor("Что изменилось?")
@@ -102,6 +104,10 @@ def test_analysis_without_get_changes_is_rejected(tmp_path):
     final = {"title": "x", "enough_evidence": False, "significant_change": False, "recommendation": "x", "next_actions": [{"action": "a", "condition": "c"}], "unknowns": ["u"]}
     run = orchestrator(db, scripted(lambda m: ("final", final))).monitor("Что изменилось?")
     assert run.status == "invalid_output"
+
+    broken = orchestrator(db, scripted(lambda m: ("final", {**final, "unknowns": [], "title": "secret draft"}))).monitor("Что изменилось?")
+    steps = [step.result_summary for step in AgentState(db).list_steps(broken.id) if step.tool == "check_answer"]
+    assert any("unknowns" in text for text in steps) and not any("secret draft" in text for text in steps)
 
 
 def test_only_one_monitoring_run_at_a_time_and_a_dead_lock_expires(tmp_path):

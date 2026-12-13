@@ -75,6 +75,7 @@ Problems found, each fixed with a regression test:
 - MCP: see section 12 of [`MCP_INTEGRATION.md`](MCP_INTEGRATION.md).
 
 - A full monitoring run on a local model showed three flaws in the answer: a competitor's price labelled "current price", a broken phrase in the next steps, and a margin comparison with a competitor whose costs are unknown. The first two are now checked or built by code. The third is only a rule in the agent skill: code cannot catch such a claim when it has no numbers.
+- A run that ended as `invalid_output` did not say why the answer was refused. Every refused answer is now a journal step `check_answer` with the reason, without the text of the answer.
 
 For the terminal UI, not changed here:
 
