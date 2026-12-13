@@ -347,6 +347,10 @@ class MarketToolbox:
         if profile.unit_cost is None:
             raise NoData("В профиле нет себестоимости: маржу посчитать нельзя")
         cost, current = profile.unit_cost, profile.current_price
+        for item in scenarios:
+            # A wrong label turns a correct calculation into a false statement about the user's business.
+            if current and item.price != current and re.fullmatch(r"((текущая|наша|ваша|моя)\s+)+цена|((current|our|your|my)\s+)+price|current", item.label.strip(), re.I):
+                raise InvalidInput(f"Сценарий «{item.label}»: цена пользователя {current:g}, а не {item.price:g}. Назови сценарий по тому, чья это цена")
         base_margin = current - cost if current else None
         rows = []
         for item in scenarios:
@@ -468,7 +472,11 @@ class MarketToolbox:
         sure, check, when = ("уверенность", "проверить", "если") if russian else ("confidence", "to check", "if")
 
         def condition(text: str) -> str:
-            return re.sub(r"^(если|if)\s+", "", text.strip(), flags=re.I)
+            # A condition may come as a whole clause ("чтобы понять…", "when the sale ends"): a second "если" would break it.
+            text = text.strip()
+            if re.match(r"(если|чтобы|когда|после|перед|до|при|для|if|when|after|before|once|until|unless|to)\s", text, re.I):
+                return text[0].lower() + text[1:]
+            return f"{when} {text}"
 
         def cite(text: str, items: list[str]) -> str:
             return f"{text} [{', '.join(items)}]"
@@ -481,7 +489,7 @@ class MarketToolbox:
                 facts=[cite(item.text, item.evidence_refs) for item in draft.facts],
                 calculations=[cite(item.text, item.evidence_refs) for item in draft.calculations],
                 hypotheses=[cite(f"{item.text} ({sure}: {item.confidence}; {check}: {item.how_to_check})", item.evidence_refs) for item in draft.hypotheses],
-                recommendation=draft.recommendation, next_actions=[f"{item.action} — {when} {condition(item.condition)}" for item in draft.next_actions],
+                recommendation=draft.recommendation, next_actions=[f"{item.action} — {condition(item.condition)}" for item in draft.next_actions],
                 assumptions=draft.assumptions, unknowns=draft.unknowns, evidence_refs=refs, provider=provider, run_mode="agent",
                 run_id=self.session.run_id, significant_change=draft.significant_change, created_at=now_utc(),
             )

@@ -74,6 +74,8 @@ Problems found, each fixed with a regression test:
 - On macOS and Linux the UI tests wrote to the real `~/.config/MarketForge`, and three of them failed. `tests/conftest.py` isolates every test.
 - MCP: see section 12 of [`MCP_INTEGRATION.md`](MCP_INTEGRATION.md).
 
+- A full monitoring run on a local model showed three flaws in the answer: a competitor's price labelled "current price", a broken phrase in the next steps, and a margin comparison with a competitor whose costs are unknown. The first two are now checked or built by code. The third is only a rule in the agent skill: code cannot catch such a claim when it has no numbers.
+
 For the terminal UI, not changed here:
 
 - `/model` accepts only `ollama`, `openai`, `anthropic` and `google`. The full list is `marketforge.agent.providers.PROVIDERS`.
@@ -81,6 +83,6 @@ For the terminal UI, not changed here:
 - `activate_user_settings()` mixes saved values into a model set in the environment. `marketforge.model_cli.use_saved_settings()` does not.
 - `check_connection(connect(model, base_url, key))` returns a ready message for the screen: wrong key, no network, no such model.
 
-Verified by running: 156 tests on macOS, Python 3.12; the real Anthropic, OpenAI, Google, OpenRouter, Groq and DeepSeek services refuse a wrong key and the reason is shown; `model check --call` with a local Ollama model.
+Verified by running: 157 tests on macOS, Python 3.12; the real Anthropic, OpenAI, Google, OpenRouter, Groq and DeepSeek services refuse a wrong key and the reason is shown; `model check --call` with a local Ollama model (18 s); a full monitoring run on the fictional market with the same model before the last three fixes (7 LLM requests, 45,080 tokens, 578 s, no extra swap on a 24 GB Mac).
 
 Not verified: any cloud model with a valid key, the credential storage with a real key, Windows.

@@ -106,7 +106,7 @@ def test_a_real_number_of_another_competitor_is_rejected(tmp_path):
     both = box.get_changes().changes[0].evidence_refs
 
     def save(text, refs, group="facts"):
-        draft = {"title": "Итог", "enough_evidence": True, "significant_change": True, "facts": [{"text": "Есть наблюдения.", "evidence_refs": refs}], "recommendation": "r", "next_actions": [{"action": "a", "condition": "Если c"}], "unknowns": ["u"]}
+        draft = {"title": "Итог", "enough_evidence": True, "significant_change": True, "facts": [{"text": "Есть наблюдения.", "evidence_refs": refs}], "recommendation": "r", "next_actions": [{"action": "a", "condition": "Если c"}, {"action": "b", "condition": "Чтобы понять d"}, {"action": "e", "condition": "акция закончилась"}], "unknowns": ["u"]}
         return "save_analysis", {"question": "q", "draft": {**draft, group: [{"text": text, "evidence_refs": refs}]}}
 
     looked = [("get_business_profile", {}), ("get_changes", {}), ("calculate_business_impact", {}), *(("get_price_history", {"entity_id": item}) for item in entity.values())]
@@ -121,7 +121,7 @@ def test_a_real_number_of_another_competitor_is_rejected(tmp_path):
     wrong, *right = results[len(looked):]
     assert wrong.is_error and "7 490" in wrong.content[0].text and "Boreal" in wrong.content[0].text
     assert [item.content[0].text for item in right if item.is_error] == []
-    assert right[0].structured_content["next_actions"] == ["a — если c"]
+    assert right[0].structured_content["next_actions"] == ["a — если c", "b — чтобы понять d", "e — если акция закончилась"]
 
 
 def test_english_analysis_has_no_russian_labels(tmp_path):

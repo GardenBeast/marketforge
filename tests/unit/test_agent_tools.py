@@ -95,6 +95,14 @@ def test_price_scenarios_show_margin_and_required_volume(box):
     assert loss.unit_margin == -100 and loss.required_volume_change_pct is None
 
 
+def test_a_competitor_price_cannot_be_labelled_as_the_users_own(box):
+    for label in ("текущая цена", "Наша текущая цена", "current price"):
+        with pytest.raises(InvalidInput, match="6790"):
+            box.calculate_price_scenarios([PriceScenarioInput(label=label, price=7490)])
+    allowed = [PriceScenarioInput(label="текущая цена", price=6790), PriceScenarioInput(label="текущая цена Nordline", price=5940)]
+    assert len(box.calculate_price_scenarios(allowed).scenarios) == 2
+
+
 def test_unknown_ids_are_expected_errors(box):
     with pytest.raises(NotFound):
         box.get_analysis("analysis:none")
