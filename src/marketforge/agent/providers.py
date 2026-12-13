@@ -1,0 +1,214 @@
+"""Providers: which exist, which key goes where, what models they offer, and whether they answer.
+
+A key is sent only to the provider it belongs to and never appears in a message, a log or repr().
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+from dataclasses import dataclass, field
+from urllib.parse import urlparse
+
+import httpx2 as httpx
+
+from marketforge.domain import AgentUnavailable
+
+CHECK_TIMEOUT = 15.0
+
+
+@dataclass(frozen=True)
+class Provider:
+    id: str
+    title: str
+    api: str                             # "anthropic", "google" or "openai" (the OpenAI chat protocol)
+    url: str | None                      # None: the user gives the endpoint
+    key_vars: tuple[str, ...] = ()
+    needs_key: bool = True
+    own_endpoint: bool = False           # the user may replace url
+    key_prefix: str | None = None        # only prefixes that identify the vendor for sure
+    key_page: str | None = None
+
+
+PROVIDERS: dict[str, Provider] = {item.id: item for item in (
+    Provider("anthropic", "Anthropic (Claude)", "anthropic", "https://api.anthropic.com/v1", ("ANTHROPIC_API_KEY",), key_prefix="sk-ant-", key_page="https://platform.claude.com/settings/keys"),
+    Provider("openai", "OpenAI", "openai", "https://api.openai.com/v1", ("OPENAI_API_KEY",), own_endpoint=True, key_page="https://platform.openai.com/api-keys"),
+    Provider("google", "Google Gemini", "google", "https://generativelanguage.googleapis.com/v1beta", ("GOOGLE_API_KEY", "GEMINI_API_KEY"), key_prefix="AIza", key_page="https://aistudio.google.com/apikey"),
+    Provider("openrouter", "OpenRouter (много моделей, один ключ)", "openai", "https://openrouter.ai/api/v1", ("OPENROUTER_API_KEY",), key_prefix="sk-or-", key_page="https://openrouter.ai/keys"),
+    Provider("groq", "Groq", "openai", "https://api.groq.com/openai/v1", ("GROQ_API_KEY",), key_prefix="gsk_", key_page="https://console.groq.com/keys"),
+    Provider("deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1", ("DEEPSEEK_API_KEY",), key_page="https://platform.deepseek.com/api_keys"),
+    Provider("ollama", "Ollama (модель на этом компьютере, без ключа)", "openai", "http://127.0.0.1:11434/v1", needs_key=False, own_endpoint=True),
+    Provider("custom", "Свой OpenAI-совместимый адрес", "openai", None, own_endpoint=True),
+)}
+
+
+@dataclass(frozen=True)
+class Connection:
+    """Everything needed to call one model."""
+
+    provider: Provider
+    model: str
+    url: str
+    key: str | None = field(repr=False)
+    key_source: str | None
+
+
+@dataclass(frozen=True)
+class Check:
+    ok: bool
+    code: str                            # ready, key_rejected, forbidden, model_not_found, rate_limited, unreachable, provider_error
+    message: str
+    models: tuple[str, ...] = ()
+
+
+def check_url(url: str) -> str:
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    loopback = host == "localhost"
+    try:
+        loopback = loopback or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        pass
+    if not host or parsed.username or parsed.password or not (parsed.scheme == "https" or (parsed.scheme == "http" and loopback)):
+        raise AgentUnavailable("Провайдер должен использовать HTTPS (HTTP разрешён только для localhost)")
+    return url.rstrip("/")
+
+
+def split_model(spec: str | None, base_url: str | None = None) -> tuple[Provider, str]:
+    """"provider:model" -> provider and model name. With an endpoint of your own the provider may be omitted."""
+    if not spec or not spec.strip():
+        raise AgentUnavailable("LLM не настроена: выполни marketforge-agent model set или задай MARKETFORGE_MODEL, например anthropic:claude-haiku-5-5")
+    spec = spec.strip()
+    prefix, separator, name = spec.partition(":")
+    provider = PROVIDERS.get(prefix) if separator else None
+    if provider is None:
+        if base_url:
+            return PROVIDERS["custom"], spec       # names like "vendor/model:free" contain a colon too
+        raise AgentUnavailable(f"Неизвестный провайдер в «{spec}». Формат провайдер:модель, провайдеры: {', '.join(PROVIDERS)}")
+    if not name.strip():
+        raise AgentUnavailable(f"После {prefix}: нужно имя модели")
+    return provider, name.strip()
+
+
+def _owner(key: str) -> Provider | None:
+    return next((item for item in PROVIDERS.values() if item.key_prefix and key.startswith(item.key_prefix)), None)
+
+
+def check_key(provider: Provider, key: str) -> str:
+    """Reject a key that cannot work or that belongs to another vendor, before it leaves this computer."""
+    key = key.strip()
+    if not key or not key.isascii() or not key.isprintable() or " " in key:
+        raise AgentUnavailable("Ключ содержит недопустимые символы: похоже, вставлен пример или лишний текст вместо ключа")
+    owner = _owner(key)
+    # An endpoint of your own may be a gateway that accepts any vendor's key.
+    if owner and provider.id != "custom" and owner.id != provider.id:
+        raise AgentUnavailable(f"Это ключ {owner.title}, а выбран провайдер {provider.title}. Ключ не отправлен")
+    return key
+
+
+def find_key(provider: Provider, shared_key: str | None) -> tuple[str | None, str | None]:
+    """The key and the name of the place it came from. MARKETFORGE_API_KEY wins unless it is another vendor's key."""
+    own = next(((os.environ[name], name) for name in provider.key_vars if os.getenv(name)), None)
+    if shared_key:
+        try:
+            return check_key(provider, shared_key), "MARKETFORGE_API_KEY"
+        except AgentUnavailable:
+            if own is None:
+                raise
+    return (check_key(provider, own[0]), own[1]) if own else (None, None)
+
+
+def connect(model: str | None, base_url: str | None = None, api_key: str | None = None) -> Connection:
+    """Resolve settings to one connection or raise AgentUnavailable. Never falls back to another provider."""
+    provider, name = split_model(model, base_url)
+    if base_url and not provider.own_endpoint:
+        raise AgentUnavailable(f"Задан свой адрес (MARKETFORGE_BASE_URL), но {provider.title} его не использует. Убери адрес или выбери custom:<модель>")
+    url = base_url or provider.url
+    if not url:
+        raise AgentUnavailable(f"Для {provider.id}: нужен адрес в MARKETFORGE_BASE_URL")
+    url = check_url(url)
+    if provider.id == "openai" and base_url:
+        provider = PROVIDERS["custom"]             # "openai:<model>" with an endpoint always meant a compatible server
+    if not provider.needs_key:
+        own = api_key if api_key and _owner(api_key) is None else None  # a cloud vendor's key has no business here
+        return Connection(provider, name, url, own, "MARKETFORGE_API_KEY" if own else None)
+    key, source = find_key(provider, api_key)
+    if not key:
+        where = " или ".join((*provider.key_vars, "MARKETFORGE_API_KEY"))
+        raise AgentUnavailable(f"Нет ключа для {provider.id}: задай {where} либо выполни marketforge-agent model set")
+    return Connection(provider, name, url, key, source)
+
+
+def _headers(connection: Connection) -> dict[str, str]:
+    if not connection.key:
+        return {}
+    if connection.provider.api == "anthropic":
+        return {"x-api-key": connection.key, "anthropic-version": "2023-06-01"}
+    if connection.provider.api == "google":
+        return {"x-goog-api-key": connection.key}  # a header, because a key in the address ends up in logs
+    return {"authorization": f"Bearer {connection.key}"}
+
+
+def _read_models(payload: object, api: str) -> tuple[str, ...]:
+    rows = payload.get("models" if api == "google" else "data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("unexpected answer")
+    names = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if api == "google":
+            if "generateContent" in row.get("supportedGenerationMethods", []):
+                names.append(str(row.get("name", "")).removeprefix("models/"))
+        else:
+            names.append(str(row.get("id", "")))
+    return tuple(sorted(name for name in names if name))
+
+
+def _refusal(connection: Connection, response: httpx.Response) -> Check:
+    status = response.status_code
+    title = connection.provider.title
+    # Google answers 400 to a wrong key.
+    if status == 401 or (connection.provider.api == "google" and status == 400):
+        return Check(False, "key_rejected", f"{title}: ключ не принят. Проверь, что он скопирован целиком и не отозван")
+    if status == 403:
+        return Check(False, "forbidden", f"{title}: доступ запрещён. У ключа нет прав, или сервис не работает в твоём регионе")
+    if status == 429:
+        return Check(False, "rate_limited", f"{title}: превышен лимит запросов или закончились деньги на счёте")
+    if status == 404:
+        return Check(False, "provider_error", f"{title}: по адресу {urlparse(connection.url).hostname} нет списка моделей. Проверь адрес, обычно он заканчивается на /v1")
+    return Check(False, "provider_error", f"{title}: сервис ответил HTTP {status}")
+
+
+def check_connection(connection: Connection, *, transport: httpx.BaseTransport | None = None) -> Check:
+    """Free check: is the service reachable, is the key accepted, does the model exist. No tokens are spent.
+
+    With an empty model name it only fetches the list of models.
+    """
+    provider = connection.provider
+    params = {"anthropic": {"limit": "1000"}, "google": {"pageSize": "1000"}}.get(provider.api)
+    try:
+        # Redirects stay off, so a key cannot follow one to another host.
+        with httpx.Client(timeout=CHECK_TIMEOUT, headers=_headers(connection), transport=transport, follow_redirects=False) as client:
+            if provider.id == "openrouter":        # its model list is public and says nothing about the key
+                response = client.get(f"{connection.url}/key")
+                if response.status_code != 200:
+                    return _refusal(connection, response)
+            response = client.get(f"{connection.url}/models", params=params)
+    except httpx.HTTPError as exc:
+        if provider.id == "ollama":
+            return Check(False, "unreachable", "Ollama не отвечает. Запусти её: OLLAMA_CONTEXT_LENGTH=32768 ollama serve")
+        return Check(False, "unreachable", f"{provider.title}: нет связи с {urlparse(connection.url).hostname} ({type(exc).__name__}). Проверь интернет, VPN и адрес")
+    if response.status_code != 200:
+        return _refusal(connection, response)
+    try:
+        models = _read_models(response.json(), provider.api)
+    except ValueError:
+        return Check(False, "provider_error", f"{provider.title}: ответ не похож на список моделей. Проверь адрес")
+    if not connection.model:
+        return Check(True, "ready", f"{provider.title}: связь есть, моделей: {len(models)}", models)
+    # Ollama lists "name:latest" for a model called "name".
+    if connection.model not in models and f"{connection.model}:latest" not in models:
+        hint = f"Скачай её: ollama pull {connection.model}" if provider.id == "ollama" else "Список: marketforge-agent model list " + provider.id
+        return Check(False, "model_not_found", f"{provider.title}: ключ и связь в порядке, но модели {connection.model} нет. {hint}", models)
+    return Check(True, "ready", f"{provider.title}: связь есть, модель {connection.model} доступна", models)

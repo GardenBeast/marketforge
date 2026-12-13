@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Evidence-grounded market research agent"
 requires-python = ">=3.11"
 dependencies = [
+  "httpx2>=2.10,<3",
   "keyring>=25,<26",
   "mcp>=2.3,<3",
   "prompt-toolkit>=3.0.48,<4",

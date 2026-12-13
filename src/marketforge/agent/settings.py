@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import ipaddress
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
 
+from marketforge.agent.providers import connect
 from marketforge.domain import AgentUnavailable
 
 SKILL_PATH = Path(__file__).with_name("skill") / "SKILL.md"
-OLLAMA_URL = "http://127.0.0.1:11434/v1"
 # Chat templates of many local models (Qwen among them) reject a system message after the first turn,
 # and Pydantic AI sends retry feedback as one unless the profile says otherwise.
 COMPATIBLE_PROFILE = {"supports_inline_system_prompts": False, "openai_chat_supports_multiple_system_messages": False}
@@ -37,7 +35,7 @@ def _int(name: str, default: int) -> int:
 
 @dataclass(frozen=True)
 class AgentSettings:
-    model: str | None = None            # "anthropic:claude-sonnet-5-5", "openai:...", "google:...", "ollama:..."
+    model: str | None = None            # "provider:model", see providers.PROVIDERS
     base_url: str | None = None         # any OpenAI-compatible endpoint
     api_key: str | None = field(default=None, repr=False)
     language: str = "русский"
@@ -66,42 +64,25 @@ class AgentSettings:
         )
 
 
-def _check_base_url(url: str) -> str:
-    parsed = urlparse(url)
-    host = parsed.hostname or ""
-    loopback = host == "localhost"
-    try:
-        loopback = loopback or ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        pass
-    if not host or parsed.username or parsed.password or not (parsed.scheme == "https" or (parsed.scheme == "http" and loopback)):
-        raise AgentUnavailable("Провайдер должен использовать HTTPS (HTTP разрешён только для localhost)")
-    return url.rstrip("/")
-
-
 def build_model(settings: AgentSettings):
     """Return a Pydantic AI model or raise AgentUnavailable. Never falls back to anything."""
-    if not settings.model:
-        raise AgentUnavailable("LLM не настроена: задай MARKETFORGE_MODEL, например anthropic:claude-sonnet-5-5 или ollama:<модель>")
-    from pydantic_ai.exceptions import UserError
-    from pydantic_ai.models import infer_model
+    connection = connect(settings.model, settings.base_url, settings.api_key)
+    api, key = connection.provider.api, connection.key
+    if api == "anthropic":
+        from pydantic_ai.models.anthropic import AnthropicModel
+        from pydantic_ai.providers.anthropic import AnthropicProvider
+
+        return AnthropicModel(connection.model, provider=AnthropicProvider(api_key=key))
+    if api == "google":
+        from pydantic_ai.models.google import GoogleModel
+        from pydantic_ai.providers.google import GoogleProvider
+
+        return GoogleModel(connection.model, provider=GoogleProvider(api_key=key))
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    prefix, _, name = settings.model.partition(":")
-    base_url, api_key = settings.base_url, settings.api_key
-    if prefix == "ollama" and name:
-        base_url, api_key = base_url or OLLAMA_URL, api_key or "ollama"
-    elif base_url:
-        name = name if prefix == "openai" and name else settings.model
-    if base_url:
-        if not api_key:
-            raise AgentUnavailable("Для MARKETFORGE_BASE_URL нужен MARKETFORGE_API_KEY")
-        return OpenAIChatModel(name, provider=OpenAIProvider(base_url=_check_base_url(base_url), api_key=api_key), profile=COMPATIBLE_PROFILE)
-    if prefix == "openai" and api_key:
-        return OpenAIChatModel(name, provider=OpenAIProvider(api_key=api_key))
-    try:
-        return infer_model(settings.model)
-    except (UserError, ValueError, ImportError) as exc:
-        # Type only: provider messages can echo configuration.
-        raise AgentUnavailable(f"Провайдер {prefix} не настроен ({type(exc).__name__}): проверь имя модели и ключ в окружении") from None
+    # An explicit URL also stops the SDK from picking up OPENAI_BASE_URL together with this key.
+    provider = OpenAIProvider(base_url=connection.url, api_key=key or "not-needed")
+    if connection.provider.id == "openai":
+        return OpenAIChatModel(connection.model, provider=provider)
+    return OpenAIChatModel(connection.model, provider=provider, profile=COMPATIBLE_PROFILE)

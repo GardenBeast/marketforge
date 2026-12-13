@@ -1,0 +1,253 @@
+"""`marketforge-agent model`: choose a provider and a model, keep the key in the OS key storage, check that it answers.
+
+Shares saved settings with the terminal app. Keys are typed hidden or piped, never passed as an argument,
+because arguments stay in the shell history and are visible to other programs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import sys
+from collections.abc import Callable
+from dataclasses import replace
+
+import keyring
+
+from marketforge.agent.providers import PROVIDERS, Check, Connection, Provider, check_connection, check_key, check_url, connect, find_key, split_model
+from marketforge.agent.settings import AgentSettings, build_model
+from marketforge.domain import AgentUnavailable
+from marketforge.tui_config import KEYRING_ACCOUNT, SERVICE_NAME, SecretStoreUnavailable, activate_user_settings, load_user_settings, save_user_settings
+
+SHOWN_MODELS = 25
+Checker = Callable[[Connection], Check]
+
+
+def use_saved_settings() -> None:
+    """Saved settings apply as a whole or not at all: an address or a key saved for one provider must not join a model set in the environment."""
+    if not os.getenv("MARKETFORGE_MODEL"):
+        activate_user_settings()
+
+
+def add_parser(commands) -> None:
+    model = commands.add_parser("model", help="выбрать провайдера и модель, проверить ключ")
+    actions = model.add_subparsers(dest="model_command")
+    actions.add_parser("show", help="что выбрано сейчас; ключ не показывается")
+    listing = actions.add_parser("list", help="провайдеры или модели одного провайдера")
+    listing.add_argument("provider", nargs="?", choices=tuple(PROVIDERS))
+    choose = actions.add_parser("set", help="выбрать и сохранить; без имени модели задаст вопросы")
+    choose.add_argument("spec", nargs="?", metavar="провайдер:модель")
+    choose.add_argument("--base-url", help="адрес своего OpenAI-совместимого сервера или Ollama на другом порту")
+    choose.add_argument("--key-stdin", action="store_true", help="прочитать ключ из stdin, для скриптов")
+    choose.add_argument("--no-check", action="store_true", help="сохранить без проверки связи")
+    check = actions.add_parser("check", help="проверить связь, ключ и модель; токены не тратятся")
+    check.add_argument("--call", action="store_true", help="ещё и один короткий вызов модели с инструментом; тратит немного токенов")
+
+
+def _account(provider: Provider) -> str:
+    return f"{KEYRING_ACCOUNT}:{provider.id}"
+
+
+def _remembered(provider: Provider) -> str | None:
+    try:
+        return keyring.get_password(SERVICE_NAME, _account(provider))
+    except Exception:  # backends raise their own types; a message may quote the stored item
+        return None
+
+
+def _available_key(provider: Provider, saved: dict[str, str | None]) -> tuple[str | None, str | None]:
+    """A key for this provider that is already on this computer."""
+    own = next(((os.environ[name], name) for name in provider.key_vars if os.getenv(name)), None)
+    if own:
+        return own
+    if remembered := _remembered(provider):
+        return remembered, "системное хранилище"
+    # The terminal app keeps one key without a provider name: it belongs to the provider saved next to it.
+    if saved.get("api_key") and _saved_provider(saved) == provider:
+        return saved["api_key"], "системное хранилище"
+    return None, None
+
+
+def _saved_provider(saved: dict[str, str | None]) -> Provider | None:
+    try:
+        return split_model(saved.get("model"), saved.get("base_url"))[0]
+    except AgentUnavailable:
+        return None
+
+
+def _load_saved() -> dict[str, str | None]:
+    try:
+        return load_user_settings()
+    except SecretStoreUnavailable:
+        return {}
+
+
+def save_choice(provider: Provider, model: str, base_url: str | None, key: str | None, key_source: str | None) -> None:
+    """Save the choice. The previous provider's key is kept under its own name, so switching back does not ask again."""
+    saved = _load_saved()
+    previous = _saved_provider(saved)
+    from_environment = key_source in provider.key_vars
+    try:
+        if previous and saved.get("api_key") and not _remembered(previous):
+            keyring.set_password(SERVICE_NAME, _account(previous), saved["api_key"])
+        if key and not from_environment:
+            keyring.set_password(SERVICE_NAME, _account(provider), key)
+    except Exception:
+        raise SecretStoreUnavailable("Не удалось сохранить ключ в системном хранилище учётных данных") from None
+    # The active key is replaced together with the model, so it can never be sent to another provider.
+    if saved.get("api_key") or (key and not from_environment):
+        save_user_settings(api_key="" if from_environment or not key else key)
+    save_user_settings(model=f"{provider.id}:{model}", base_url=base_url or "")
+
+
+def _pick_provider(ask: Callable[[str], str], saved: dict[str, str | None]) -> Provider:
+    providers = list(PROVIDERS.values())
+    print("Провайдеры:")
+    for number, item in enumerate(providers, 1):
+        ready = "ключ не нужен" if not item.needs_key else "ключ есть" if _available_key(item, saved)[0] else "нужен ключ"
+        print(f"  {number}. {item.title} · {ready}")
+    while True:
+        answer = ask("Номер или имя провайдера: ").strip()
+        if answer in PROVIDERS:
+            return PROVIDERS[answer]
+        if answer.isdecimal() and 1 <= int(answer) <= len(providers):
+            return providers[int(answer) - 1]
+        print(f"Введи число от 1 до {len(providers)}")
+
+
+def _pick_model(ask: Callable[[str], str], models: tuple[str, ...]) -> str:
+    shown = models
+    while True:
+        for number, name in enumerate(shown[:SHOWN_MODELS], 1):
+            print(f"  {number}. {name}")
+        if len(shown) > SHOWN_MODELS:
+            print(f"  … и ещё {len(shown) - SHOWN_MODELS}. Введи часть названия, чтобы сузить список")
+        answer = ask("Номер, название или часть названия: ").strip()
+        if answer in models:
+            return answer
+        if answer.isdecimal() and 1 <= int(answer) <= min(len(shown), SHOWN_MODELS):
+            return shown[int(answer) - 1]
+        found = tuple(name for name in models if answer.lower() in name.lower())
+        if not found:
+            print("Ничего не нашлось")
+        shown = found or models
+
+
+def _set(args: argparse.Namespace, ask: Callable[[str], str], ask_secret: Callable[[str], str], checker: Checker) -> int:
+    interactive = not args.key_stdin and sys.stdin.isatty()
+    if not args.spec and not interactive:
+        raise AgentUnavailable("Укажи модель: marketforge-agent model set провайдер:модель")
+    saved = _load_saved()
+    base_url = args.base_url
+    if args.spec:
+        provider, model = split_model(args.spec, base_url)
+    else:
+        provider, model = _pick_provider(ask, saved), ""
+    if provider.id == "custom" and not base_url:
+        if not interactive:
+            raise AgentUnavailable("Для своего сервера нужен --base-url")
+        base_url = ask("Адрес сервера, обычно заканчивается на /v1: ").strip()
+    if base_url:
+        base_url = check_url(base_url)
+
+    key, source = _available_key(provider, saved)
+    if args.key_stdin:
+        key, source = check_key(provider, sys.stdin.readline()), None
+    elif provider.needs_key and interactive:
+        if key:
+            typed = ask_secret(f"Ключ уже есть ({source}). Enter, чтобы оставить, или вставь новый: ").strip()
+        else:
+            print(f"Где взять ключ: {provider.key_page}" if provider.key_page else "Нужен ключ этого сервера")
+            typed = ask_secret("Ключ (ввод не виден): ").strip()
+        if typed:
+            key, source = check_key(provider, typed), None
+    # connect() repeats every rule the agent will apply later, so a choice that is saved is a choice that works.
+    connection = connect(f"{provider.id}:{model or '?'}", base_url, key)
+    if not model:
+        listed = checker(replace(connection, model=""))
+        if not listed.ok:
+            raise AgentUnavailable(listed.message)
+        if not listed.models:
+            raise AgentUnavailable("Моделей нет. Для Ollama сначала скачай модель: ollama pull <модель>")
+        model = _pick_model(ask, listed.models)
+    if not args.no_check:
+        result = checker(replace(connection, model=model))
+        if not result.ok:
+            raise AgentUnavailable(f"{result.message}\nНичего не сохранено. Сохранить всё равно: --no-check")
+        print(result.message)
+    save_choice(provider, model, base_url, key, source)
+    print(f"Сохранено: {provider.id}:{model}. Ключ: {_where(provider, key, source)}")
+    if os.getenv("MARKETFORGE_MODEL"):
+        print("Внимание: в окружении задана MARKETFORGE_MODEL, она важнее сохранённого выбора")
+    return 0
+
+
+def _where(provider: Provider, key: str | None, source: str | None) -> str:
+    if not provider.needs_key:
+        return "не нужен"
+    if not key:
+        return "нет"
+    return f"из переменной {source}" if source in provider.key_vars else "в системном хранилище"
+
+
+def _list(provider_id: str | None, checker: Checker) -> int:
+    saved = _load_saved()
+    if provider_id is None:
+        for item in PROVIDERS.values():
+            key, source = _available_key(item, saved)
+            print(f"{item.id:<11} {item.title} · ключ: {_where(item, key, source)}")
+        return 0
+    provider = PROVIDERS[provider_id]
+    active = os.getenv("MARKETFORGE_BASE_URL") or (saved.get("base_url") if _saved_provider(saved) == provider else None)
+    key, _ = _available_key(provider, saved)
+    if not key:
+        key, _ = find_key(provider, os.getenv("MARKETFORGE_API_KEY"))
+    result = checker(replace(connect(f"{provider.id}:?", active if provider.own_endpoint else None, key), model=""))
+    print("\n".join(result.models) if result.ok else result.message)
+    return 0 if result.ok else 1
+
+
+def _call(settings: AgentSettings, model=None) -> str:
+    """One tiny request. The agent is useless with a model that cannot call tools, and only a real call shows that."""
+    from pydantic_ai import Agent, UsageLimits
+
+    used: list[str] = []
+    agent = Agent(model or build_model(settings), instructions="Вызови инструмент ping и ответь одним словом.", retries=1)
+
+    @agent.tool_plain
+    def ping() -> str:
+        """Проверка связи."""
+        used.append("ping")
+        return "pong"
+
+    result = agent.run_sync("Проверь связь.", usage_limits=UsageLimits(request_limit=4))
+    if not used:
+        raise AgentUnavailable("Модель отвечает, но не вызывает инструменты. Для агента нужна модель с поддержкой tool calling")
+    return f"Модель ответила и вызвала инструмент. Токенов: {result.usage.total_tokens}"
+
+
+def run(args: argparse.Namespace, *, ask: Callable[[str], str] = input, ask_secret: Callable[[str], str] = getpass.getpass, checker: Checker = check_connection, call: Callable[[AgentSettings], str] = _call) -> int:
+    if args.model_command == "set":
+        return _set(args, ask, ask_secret, checker)
+    if args.model_command == "list":
+        return _list(args.provider, checker)
+    use_saved_settings()
+    settings = AgentSettings.from_env()
+    connection = connect(settings.model, settings.base_url, settings.api_key)
+    print(f"Провайдер: {connection.provider.title}\nМодель: {connection.model}\nАдрес: {connection.url}")
+    print("Ключ: " + (f"есть ({connection.key_source})" if connection.key else "не нужен"))
+    if args.model_command != "check":
+        return 0
+    result = checker(connection)
+    print(result.message)
+    if not result.ok or not args.call:
+        return 0 if result.ok else 1
+    from marketforge.agent.orchestrator import describe_failure
+
+    try:
+        print(call(settings))
+    except Exception as exc:  # provider errors may echo the request, so only the safe text is shown
+        print(describe_failure(exc)[1])
+        return 1
+    return 0

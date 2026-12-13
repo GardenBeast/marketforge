@@ -9,10 +9,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from marketforge import model_cli
 from marketforge.agent import AgentOrchestrator, AgentSettings
 from marketforge.domain import BusinessProfile, MarketForgeError
 from marketforge.domain.agent_models import AgentRun, AgentStep
 from marketforge.storage import Repository
+from marketforge.tui_config import SecretStoreUnavailable
 
 
 def exit_code(run: AgentRun) -> int:
@@ -78,6 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--port", type=int, default=None, help="по умолчанию переменная PORT или 8000")
     mcp.add_argument("--read-only", action="store_true", help="только чтение: для публичного адреса")
 
+    model_cli.add_parser(commands)
     commands.add_parser("seed-demo", help="заполнить пустую базу вымышленным рынком: профиль, watchlist, два среза")
     return parser
 
@@ -159,6 +162,8 @@ def _schedule(args: argparse.Namespace, db: Path) -> int:
 def _dispatch(args: argparse.Namespace, db: Path) -> int:
     if args.command == "profile":
         return _set_profile(args, db)
+    if args.command == "model":
+        return model_cli.run(args)
     if args.command == "schedule":
         return _schedule(args, db)
     if args.command == "seed-demo":
@@ -182,6 +187,8 @@ def _dispatch(args: argparse.Namespace, db: Path) -> int:
             server.run()
         return 0
 
+    if args.command in {"research", "monitor", "job"}:
+        model_cli.use_saved_settings()
     orchestrator = AgentOrchestrator(db, factory, AgentSettings.from_env(), on_step=print_step)
     if args.source == "simulated":
         print("РЕЖИМ SIMULATED: рынок, компании и числа вымышлены.")
@@ -239,7 +246,10 @@ def main(argv: list[str] | None = None) -> int:
     db = Path(args.db or ("data/marketforge-simulated.sqlite" if args.source == "simulated" else "data/marketforge.sqlite"))
     try:
         return _dispatch(args, db)
-    except (MarketForgeError, ValueError) as exc:
+    except (KeyboardInterrupt, EOFError):
+        print("\nОтменено", file=sys.stderr)
+        return 130
+    except (MarketForgeError, SecretStoreUnavailable, ValueError) as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)
         return 1
 
