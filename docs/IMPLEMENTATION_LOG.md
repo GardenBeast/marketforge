@@ -54,10 +54,10 @@ Verified by running: 94 tests; clean installs on Python 3.11 and 3.13; a full re
 
 Not verified: a cloud LLM provider inside the agent, `schtasks` on a real Windows machine, a public deployment.
 
-## Terminal workspace (2026-12-12)
+## Terminal workspace (2026-12-12; launcher update 2026-12-13)
 
-- `marketforge` starts the existing Textual workspace in **fullscreen mode** with the interactive command area, scrolling output, and profile/key forms. The separate scrolling-terminal prototype is unfinished and is not the installed entry point.
-- Startup displays a five-line ASCII M and saved business/model/source status. API key entry remains hidden.
-- The current `marketforge.exe` on PATH resolves to the editable install at `C:\Users\garde\.local\bin\marketforge.exe`.
-- Code tests: `uv run pytest -q` — 114 passed; `uv run python -m compileall -q src/marketforge` and `git diff --check` passed.
-- The installed command’s actual visual appearance has not been confirmed in the user’s terminal. An actual provider request was not made.
+- The `marketforge` project entry point now starts the scrolling terminal workspace (`marketforge.terminal:main`) rather than the fullscreen Textual app. Textual remains in source as a separate inline interface.
+- Startup shows the ASCII M and saved business/model/source status; output is appended to the normal terminal scrollback. API keys are entered hidden and stored in the OS credential manager.
+- The launcher was exercised through an interactive Windows ConPTY session: startup, `/help`, `/profile` prompts/save and `/quit` completed. This is a PTY smoke test, not a visual review in the user's own terminal. A real provider request and production key handling in the user's account were not tested.
+- Final verification after demo safety hardening: `uv run pytest -q` — 122 passed; `uv lock --check`, `uv run python -m compileall -q src/marketforge demo` and `git diff --check` passed. Full handoff: `docs/NIGHTWORK_ANDREW_HANDOFF.md`.
+- The demo was run end to end with an isolated SQLite DB: discovery, human-gated confirmation, baseline analysis, then a second scan showing the scripted 13.36% change. The scheduler dry-run passed with a configured model identifier; it did not validate a real provider request or install a Windows task.

@@ -243,7 +243,7 @@ def test_terminal_workspace_uses_styled_scrolling_sections(monkeypatch, tmp_path
     assert "\x1b[?1049h" not in rendered
 
 
-def test_marketforge_console_command_uses_textual_entrypoint(monkeypatch, tmp_path):
+def test_textual_app_keeps_an_inline_entrypoint(monkeypatch, tmp_path):
     calls = []
 
     class FakeApp:
