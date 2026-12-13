@@ -18,7 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, Response
+from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
 from marketforge.agent.orchestrator import Journal
 from marketforge.agent.settings import load_skill
@@ -28,6 +28,8 @@ from marketforge.domain import MarketForgeError
 from marketforge.domain.agent_models import AgentRun
 from marketforge.domain.models import DataMode
 from marketforge.language import say
+
+from .home import HEADERS, public_address, read_price, render_home
 
 INSTRUCTIONS = (
     "MarketForge is the market memory of the user: business profile, confirmed competitors, history of snapshots and sources. "
@@ -87,7 +89,19 @@ def build_server(db_path: str | Path, connector_factory: ConnectorFactory, *, re
     @server.custom_route("/", methods=["GET"])
     async def home(request: Request) -> Response:
         """For a person who opens the address in a browser, and for a hosting health check."""
-        tools = "\n".join(f"- {tool.name}" for tool in await server.list_tools())
+        listed = await server.list_tools()
+        # Only the fictional market gets a page: with real data it would show a private business to any visitor.
+        if read_only and mode == "synthetic" and "text/html" in request.headers.get("accept", ""):
+            viewer = MarketToolbox(db_path, connector_factory, RunSession("run:page"), state=state)
+            try:
+                page = render_home(
+                    viewer, address=public_address(request.headers.get("host", "localhost")), price=read_price(request.query_params.get("price")),
+                    tools=[(tool.name, (tool.description or "").split("\n")[0]) for tool in listed],
+                )
+                return HTMLResponse(page, headers=HEADERS)
+            except MarketForgeError:
+                pass                          # an empty database: the text below still says what this address is
+        tools = "\n".join(f"- {tool.name}" for tool in listed)
         return PlainTextResponse(
             "MarketForge MCP server\n\n"
             "This is an address for AI agents, not a web page. Add it to your MCP client as a Streamable HTTP server:\n"

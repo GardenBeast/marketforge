@@ -166,7 +166,7 @@ claude mcp add --transport http marketforge http://127.0.0.1:8000/mcp   # Claude
 
 Then ask: "What changed at my competitors and what should I do?"
 
-For a public address always add `--read-only`: it leaves 12 tools that cannot write or reach the network. Without it anyone who opens the address could write to your database, so the server refuses to start on any other address than this computer. [`render.yaml`](render.yaml) describes such a server for Render. An external agent can propose a watchlist but cannot confirm it.
+For a public address always add `--read-only`: it leaves 12 tools that cannot write or reach the network. Without it anyone who opens the address could write to your database, so the server refuses to start on any other address than this computer. [`render.yaml`](render.yaml) describes such a server for Render. Ours is live at [marketforge-mcp.onrender.com](https://marketforge-mcp.onrender.com): open it in a browser, or add `https://marketforge-mcp.onrender.com/mcp` to your agent. It shows the fictional market and may need a minute to wake up. An external agent can propose a watchlist but cannot confirm it.
 
 ### Earlier rule-based CLI
 

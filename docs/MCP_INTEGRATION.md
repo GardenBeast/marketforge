@@ -236,4 +236,4 @@ def get_changes(since: datetime, until: datetime | None = None,
 
 Повторить: `uv run pytest -q tests/integration/test_mcp_transports.py tests/integration/test_mcp_server.py`
 
-Не проверено: публичный адрес на Render.
+Публичный адрес работает с 13.12.2026: `https://marketforge-mcp.onrender.com/mcp`, 12 инструментов только для чтения, вымышленный рынок. В браузере тот же адрес без `/mcp` показывает страницу с теми же данными (`mcp/home.py`): без LLM, без JavaScript и только для вымышленного рынка.
