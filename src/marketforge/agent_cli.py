@@ -179,6 +179,10 @@ def _dispatch(args: argparse.Namespace, db: Path) -> int:
         from marketforge.mcp import build_server
 
         server_read_only = args.read_only or os.getenv("MARKETFORGE_MCP_READONLY") == "1"
+        if args.http and not server_read_only and args.host not in {"127.0.0.1", "localhost", "::1"}:
+            # The server has no login, so anyone who reaches it could write to the database and start searches.
+            print("Сервер с правом записи доступен только на этом компьютере. Для другого адреса добавь --read-only", file=sys.stderr)
+            return 2
         server = build_server(db, factory, read_only=server_read_only)
         if args.http:
             # Read-only tools keep no per-client state, so a restarted or sleeping host does not break clients.

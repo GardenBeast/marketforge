@@ -381,13 +381,21 @@ class MarketToolbox:
     # ---- past work ----
 
     def list_analyses(self, limit: int = 10) -> AnalysisList:
-        """Earlier analyses, newest first."""
+        """Earlier analyses, newest first.
+
+        Args:
+            limit: How many to return.
+        """
         with self._repo() as repo:
             rows = repo.list_analyses(limit)
         return AnalysisList(analyses=[AnalysisSummary(id=item.id, title=item.title, created_at=item.created_at, provider=item.provider, run_mode=item.run_mode, data_mode=item.data_mode) for item in rows])
 
     def get_analysis(self, analysis_id: str) -> AgentAnalysis:
-        """One earlier analysis in full."""
+        """One earlier analysis in full.
+
+        Args:
+            analysis_id: Id from list_analyses.
+        """
         with self._repo() as repo:
             for item in repo.list_analyses(10_000):
                 if item.id == analysis_id:
@@ -404,11 +412,19 @@ class MarketToolbox:
         return self.store_analysis(draft, question=question, provider="external-agent")
 
     def list_agent_runs(self, limit: int = 10) -> RunList:
-        """Journal of agent runs: trigger, status, provider, budget used, errors."""
+        """Journal of agent runs: trigger, status, provider, budget used, errors.
+
+        Args:
+            limit: How many to return.
+        """
         return RunList(runs=self.state.list_runs(limit))
 
     def get_agent_run(self, run_id: str) -> RunReport:
-        """One agent run with every step: tool, reason, result."""
+        """One agent run with every step: tool, reason, result.
+
+        Args:
+            run_id: Id from list_agent_runs.
+        """
         return RunReport(run=self.state.get_run(run_id), steps=self.state.list_steps(run_id))
 
     # ---- validation shared by the internal agent and save_analysis ----
@@ -500,6 +516,11 @@ class ToolSpec:
     @property
     def description(self) -> str:
         return (self.handler.__doc__ or self.name).strip()
+
+    @property
+    def argument_help(self) -> dict[str, str]:
+        """Descriptions from the "Args:" part of the docstring."""
+        return dict(re.findall(r"^\s+(\w+): (.+)$", self.description.partition("Args:")[2], re.MULTILINE))
 
 
 def tool_registry(box: MarketToolbox) -> list[ToolSpec]:

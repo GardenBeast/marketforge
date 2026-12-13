@@ -8,12 +8,15 @@ checks as the internal agent. Confirming a watchlist is not exposed: that is a h
 from __future__ import annotations
 
 import functools
+import inspect
 import time
 from pathlib import Path
+from typing import Annotated
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
+from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 
@@ -42,9 +45,20 @@ def _wrap(spec: ToolSpec, journal: "Journal | _SilentJournal"):
         except MarketForgeError as exc:
             journal.record(actor="agent", tool=spec.name, args=kwargs, ok=False, summary=str(exc), started=started)
             raise ToolError(str(exc)) from None
+        except Exception as exc:
+            # Type only: the text of an unexpected error may quote local paths or page content.
+            message = f"Внутренняя ошибка MarketForge ({type(exc).__name__})"
+            journal.record(actor="agent", tool=spec.name, args=kwargs, ok=False, summary=message, started=started)
+            raise ToolError(message) from None
         journal.success(spec.name, kwargs, result, started)
         return result
 
+    # MCP clients show the description of every argument, and the SDK does not read it from the docstring.
+    signature = inspect.signature(spec.handler, eval_str=True)
+    call.__signature__ = signature.replace(parameters=[
+        item.replace(annotation=Annotated[item.annotation, Field(description=spec.argument_help[name])]) if name in spec.argument_help else item
+        for name, item in signature.parameters.items()
+    ])
     return call
 
 
@@ -61,7 +75,7 @@ def build_server(db_path: str | Path, connector_factory: ConnectorFactory, *, re
         if "mcp" not in spec.used_by or (read_only and (spec.risk != "read" or spec.cost != "local")):
             continue
         server.tool(
-            name=spec.name, description=spec.description,
+            name=spec.name, description=spec.description.partition("Args:")[0].strip(),
             annotations=ToolAnnotations(read_only_hint=spec.risk == "read", destructive_hint=False, open_world_hint=spec.cost == "network"),
         )(_wrap(spec, journal))
 
