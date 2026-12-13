@@ -76,6 +76,7 @@ Problems found, each fixed with a regression test:
 
 - A full monitoring run on a local model showed three flaws in the answer: a competitor's price labelled "current price", a broken phrase in the next steps, and a margin comparison with a competitor whose costs are unknown. The first two are now checked or built by code. The third is only a rule in the agent skill: code cannot catch such a claim when it has no numbers.
 - A run that ended as `invalid_output` did not say why the answer was refused. Every refused answer is now a journal step `check_answer` with the reason, without the text of the answer.
+- That journal showed a local model sending an empty `facts` list four times in a row. The field is now required in the schema, and the refusal shows what to add. The next run completed after one correction.
 
 For the terminal UI, not changed here:
 
@@ -84,6 +85,8 @@ For the terminal UI, not changed here:
 - `activate_user_settings()` mixes saved values into a model set in the environment. `marketforge.model_cli.use_saved_settings()` does not.
 - `check_connection(connect(model, base_url, key))` returns a ready message for the screen: wrong key, no network, no such model.
 
-Verified by running: 157 tests on macOS, Python 3.12; the real Anthropic, OpenAI, Google, OpenRouter, Groq and DeepSeek services refuse a wrong key and the reason is shown; `model check --call` with a local Ollama model (18 s); a full monitoring run on the fictional market with the same model before the last three fixes (7 LLM requests, 45,080 tokens, 578 s, no extra swap on a 24 GB Mac).
+Verified by running: 158 tests on macOS, Python 3.12; the real Anthropic, OpenAI, Google, OpenRouter, Groq and DeepSeek services refuse a wrong key and the reason is shown; `model check --call` with a local Ollama model (18 s); four full monitoring runs on the fictional market with the same model on a 24 GB Mac: two completed (578 s and 274 s), two in between ended as `invalid_output`, the last of them because of the empty `facts`. Each change was followed by a single run, so this is not a measured success rate.
+
+Known weakness: the checks prove that a number came from a tool, not that it is explained correctly. In the last run the model called a 15.9% change in required sales volume "revenue".
 
 Not verified: any cloud model with a valid key, the credential storage with a real key, Windows.

@@ -228,8 +228,9 @@ class AnalysisDraft(MFModel):
     title: str = Field(min_length=1)
     enough_evidence: bool
     significant_change: bool
-    facts: list[Claim] = Field(default_factory=list)
-    calculations: list[Claim] = Field(default_factory=list)
+    # Required on purpose: local models skip an optional list even when they have observed facts.
+    facts: list[Claim] = Field(description="What was observed, one claim per item with its evidence ids. Empty only when enough_evidence is false")
+    calculations: list[Claim] = Field(default_factory=list, description="Results returned by calculation tools")
     hypotheses: list[Hypothesis] = Field(default_factory=list)
     recommendation: str = Field(min_length=1)
     next_actions: list[NextAction] = Field(min_length=1)

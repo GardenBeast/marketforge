@@ -13,7 +13,7 @@ from marketforge.agent import AgentSettings
 from marketforge.agent.orchestrator import MONITOR_LOCK, summarize
 from marketforge.agent.state import AgentState, now_utc
 from marketforge.domain import SourceError
-from marketforge.domain.agent_models import AgentRun, PriceScenarioInput
+from marketforge.domain.agent_models import AgentRun, AnalysisDraft, PriceScenarioInput
 from marketforge.scheduler import check_job, run_job
 from marketforge.storage import Repository
 
@@ -101,9 +101,10 @@ def test_invented_number_is_sent_back_and_the_run_fails_if_it_stays(tmp_path):
 def test_analysis_without_get_changes_is_rejected(tmp_path):
     db = tmp_path / "e.sqlite"
     seed(db, watch=(NORDLINE,))
-    final = {"title": "x", "enough_evidence": False, "significant_change": False, "recommendation": "x", "next_actions": [{"action": "a", "condition": "c"}], "unknowns": ["u"]}
+    final = {"title": "x", "enough_evidence": False, "significant_change": False, "facts": [], "recommendation": "x", "next_actions": [{"action": "a", "condition": "c"}], "unknowns": ["u"]}
     run = orchestrator(db, scripted(lambda m: ("final", final))).monitor("Что изменилось?")
     assert run.status == "invalid_output"
+    assert any("get_changes" in step.result_summary for step in AgentState(db).list_steps(run.id))
 
     broken = orchestrator(db, scripted(lambda m: ("final", {**final, "unknowns": [], "title": "secret draft"}))).monitor("Что изменилось?")
     steps = [step.result_summary for step in AgentState(db).list_steps(broken.id) if step.tool == "check_answer"]
@@ -233,6 +234,22 @@ def test_run_of_a_killed_process_does_not_stay_running(tmp_path):
     assert state.get_run("run:fresh").status == "running"
     dead = state.get_run("run:dead")
     assert dead.status == "failed" and "прерван" in dead.error and dead.finished_at
+
+
+def test_empty_facts_are_sent_back_with_an_example_of_what_to_add(tmp_path):
+    db = tmp_path / "facts.sqlite"
+    seed(db, watch=(NORDLINE,))
+    baseline, final = analysis_moves()
+
+    def without_facts(messages):
+        name, draft = final(messages)
+        return name, {**draft, "facts": []}
+
+    run = orchestrator(db, scripted(baseline, without_facts, final)).monitor("Что изменилось?")
+    assert run.status == "completed", run.error
+    refused = [step.result_summary for step in AgentState(db).list_steps(run.id) if step.tool == "check_answer"]
+    assert len(refused) == 1 and "evidence_refs" in refused[0]
+    assert "facts" in AnalysisDraft.model_json_schema()["required"]
 
 
 def test_invented_number_in_the_title_is_rejected(tmp_path):

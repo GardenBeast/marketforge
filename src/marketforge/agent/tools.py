@@ -443,7 +443,10 @@ class MarketToolbox:
     def check_draft(self, draft: AnalysisDraft) -> None:
         """Raise InvalidInput when a claim has unknown evidence or a number no tool returned."""
         if draft.enough_evidence and not draft.facts:
-            raise InvalidInput("enough_evidence=true, но фактов нет")
+            raise InvalidInput(
+                "enough_evidence=true, но список facts пуст. Пришли весь ответ заново и впиши в facts наблюдения из get_changes: "
+                '{"text": "что изменилось, было и стало", "evidence_refs": ["id источника из ответа инструмента"]}. Если наблюдений нет, поставь enough_evidence=false'
+            )
         refs = [ref for group in (draft.facts, draft.calculations, draft.hypotheses) for claim in group for ref in claim.evidence_refs]
         if refs:
             with self._repo() as repo:
