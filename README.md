@@ -107,7 +107,7 @@ uv run marketforge-agent model check --call             # plus one tiny request 
 |---|---|---|
 | `anthropic`, `openai`, `google`, `openrouter`, `groq`, `deepseek` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY` or `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY` | the real service was reached and refused a wrong key; no run with a valid key yet |
 | `ollama` | none | full agent runs on a local model |
-| `custom` with `--base-url` | `MARKETFORGE_API_KEY` | tests only; HTTPS is required except on localhost |
+| `custom` with `--base-url` | `MARKETFORGE_API_KEY` | full agent runs through an OpenAI-compatible gateway with Claude and Gemini model names; HTTPS is required except on localhost |
 
 The key is typed hidden, kept in the OS credential storage under the name of its provider, and sent only to that provider. The choice is shared with the `marketforge` app and the scheduled job. `MARKETFORGE_MODEL` in the environment or in `--env-file` replaces the saved choice completely. The agent needs a model that supports tool calling.
 

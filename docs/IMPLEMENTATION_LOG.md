@@ -108,3 +108,17 @@ Verified by running: 190 tests on macOS with Python 3.11, 3.12 and 3.13; the off
 Not verified: an English report by a real model, any cloud model with a valid key, Windows after the merge.
 
 Still in Russian: the Textual app, the old `marketforge-cli`, and the agent rules in `SKILL.md`.
+
+### Runs with a real model (2026-12-13, afternoon)
+
+The provider was `custom`: an OpenAI-compatible gateway with a valid key, which was stored in the macOS keychain. The whole English cycle on the fictional market (research, confirmation, two snapshots, analysis) finished with the models the gateway calls `claude-haiku-5-5` and `gemini-3.8-flash`. We cannot check from the outside which model really answers behind a gateway.
+
+| Step | `gemini-3.8-flash` | `claude-haiku-5-5` |
+|---|---|---|
+| Research | 126 s | 247 s |
+| First snapshot | 101 s | 234 s |
+| Second snapshot | 198 s | 83 s |
+
+One run per model; a tiny request alone took from 7 to 33 seconds, so most of this is the gateway. Both reports found the 15.02% price cut, the margin of 47.81% when matching it, the clearance date and the two sizes left, and advised against matching. `gpt-6-luna` was refused by the gateway at the first request; the cause was not investigated.
+
+Still not verified: the six named providers with a valid key, live public pages with this model, Windows after the merge.
