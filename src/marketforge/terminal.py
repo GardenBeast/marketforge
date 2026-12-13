@@ -431,10 +431,7 @@ class TerminalWorkspace:
             self.write(say("Check the list and confirm it yourself", "Проверь список и подтверди вручную") + f": /confirm {run.proposal_id}", style="#aab5a8")
         if run.analysis_id:
             analysis = orchestrator.toolbox().get_analysis(run.analysis_id)
-            self.write(say("FACTS", "ФАКТЫ"), style="#dce7df")
-            for item in analysis.facts:
-                self.write(f"  • {item}", style="#aab5a8")
-            for title, rows in ((say("CALCULATIONS", "РАСЧЁТЫ"), analysis.calculations), (say("HYPOTHESES", "ГИПОТЕЗЫ"), analysis.hypotheses), (say("NEXT STEPS", "СЛЕДУЮЩИЕ ШАГИ"), analysis.next_actions), (say("UNKNOWN", "НЕИЗВЕСТНО"), analysis.unknowns)):
+            for title, rows in ((say("FACTS", "ФАКТЫ"), analysis.facts), (say("CALCULATIONS", "РАСЧЁТЫ"), analysis.calculations), (say("HYPOTHESES", "ГИПОТЕЗЫ"), analysis.hypotheses), (say("NEXT STEPS", "СЛЕДУЮЩИЕ ШАГИ"), analysis.next_actions), (say("UNKNOWN", "НЕИЗВЕСТНО"), analysis.unknowns)):
                 if rows:
                     self.write(title, style="#dce7df")
                     for item in rows:
