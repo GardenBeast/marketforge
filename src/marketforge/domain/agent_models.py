@@ -152,6 +152,7 @@ class PriceScenario(MFModel):
     unit_margin: float
     margin_pct: float
     margin_change_pp: float | None = None
+    meaning: str
     required_volume_change_pct: float | None = Field(
         default=None,
         description="Unit sales growth needed to keep the same gross profit as at the current price",

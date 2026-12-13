@@ -44,6 +44,36 @@ def test_switching_back_remembers_each_key_and_never_mixes_them(monkeypatch, iso
     assert isolated_user[(SERVICE_NAME, f"{KEYRING_ACCOUNT}:groq")] == "gsk_two"
 
 
+def test_each_server_of_your_own_has_its_own_key(monkeypatch):
+    sent = []
+
+    def record(connection):
+        sent.append((connection.url, connection.key))
+        return ready(connection)
+
+    choose("custom:model-a", "--base-url", "https://a.example.test/v1", "--key-stdin", monkeypatch=monkeypatch, stdin="key-a\n", checker=record)
+    monkeypatch.setenv("OPENAI_API_KEY", "key-openai")
+    for spec in ("custom:model-a", "openai:model-a"):
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        with pytest.raises(AgentUnavailable, match="--key-stdin"):
+            model_cli.run(build_parser().parse_args(["model", "set", spec, "--base-url", "https://b.example.test/v1"]), checker=record)
+    choose("custom:model-a", "--base-url", "https://a.example.test/v1/", monkeypatch=monkeypatch, checker=record)
+    assert sent == [("https://a.example.test/v1", "key-a")] * 2
+
+
+def test_listing_openai_ignores_the_address_of_another_server(monkeypatch):
+    sent = []
+
+    def record(connection):
+        sent.append((connection.url, connection.key))
+        return ready(connection)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "key-openai")
+    monkeypatch.setenv("MARKETFORGE_BASE_URL", "https://other.example.test/v1")
+    assert model_cli.run(build_parser().parse_args(["model", "list", "openai"]), checker=record) == 0
+    assert sent == [("https://api.openai.com/v1", "key-openai")]
+
+
 def test_own_address_is_cleared_when_the_provider_changes(monkeypatch):
     choose("custom:model-a", "--base-url", "https://api.example.test/v1", monkeypatch=monkeypatch, secret="k")
     assert load_user_settings()["base_url"] == "https://api.example.test/v1"

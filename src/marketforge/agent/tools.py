@@ -38,6 +38,19 @@ def _host(url: str) -> str:
     return (urlparse(url).hostname or "").removeprefix("www.")
 
 
+def _scenario_meaning(margin: float, volume: float | None) -> str:
+    """The conclusion in words: a bare percentage was read by a model as a change of revenue."""
+    if margin <= 0:
+        return "Продажа в убыток: цена не выше себестоимости, рост продаж убыток только увеличит."
+    if volume is None:
+        return "Нужное изменение продаж не посчитано: текущая цена неизвестна или сейчас не приносит прибыли."
+    if abs(volume) < 0.05:
+        return "Прибыль с единицы не меняется."
+    if volume > 0:
+        return f"Чтобы заработать столько же, нужно продавать на {volume:.1f}% больше штук. Это условие, а не прогноз."
+    return f"Прибыль не уменьшится, если продажи в штуках упадут не больше чем на {-volume:.1f}%. Это запас, а не прогноз и не рост выручки."
+
+
 @dataclass
 class RunSession:
     """What one run has spent and what it has actually seen."""
@@ -356,9 +369,9 @@ class MarketToolbox:
         for item in scenarios:
             margin = item.price - cost
             pct = margin / item.price * 100
-            volume = (base_margin / margin - 1) * 100 if base_margin and margin > 0 else None
+            volume = (base_margin / margin - 1) * 100 if base_margin is not None and base_margin > 0 and margin > 0 else None
             rows.append(PriceScenario(
-                label=item.label, price=item.price, unit_margin=round(margin, 2), margin_pct=round(pct, 2),
+                label=item.label, price=item.price, meaning=_scenario_meaning(margin, volume), unit_margin=round(margin, 2), margin_pct=round(pct, 2),
                 margin_change_pp=round(pct - base_margin / current * 100, 2) if base_margin is not None and current else None,
                 required_volume_change_pct=round(volume, 1) if volume is not None else None,
             ))

@@ -32,7 +32,7 @@ class Provider:
 
 PROVIDERS: dict[str, Provider] = {item.id: item for item in (
     Provider("anthropic", "Anthropic (Claude)", "anthropic", "https://api.anthropic.com/v1", ("ANTHROPIC_API_KEY",), key_prefix="sk-ant-", key_page="https://platform.claude.com/settings/keys"),
-    Provider("openai", "OpenAI", "openai", "https://api.openai.com/v1", ("OPENAI_API_KEY",), own_endpoint=True, key_page="https://platform.openai.com/api-keys"),
+    Provider("openai", "OpenAI", "openai", "https://api.openai.com/v1", ("OPENAI_API_KEY",), key_page="https://platform.openai.com/api-keys"),
     Provider("google", "Google Gemini", "google", "https://generativelanguage.googleapis.com/v1beta", ("GOOGLE_API_KEY", "GEMINI_API_KEY"), key_prefix="AIza", key_page="https://aistudio.google.com/apikey"),
     Provider("openrouter", "OpenRouter (много моделей, один ключ)", "openai", "https://openrouter.ai/api/v1", ("OPENROUTER_API_KEY",), key_prefix="sk-or-", key_page="https://openrouter.ai/keys"),
     Provider("groq", "Groq", "openai", "https://api.groq.com/openai/v1", ("GROQ_API_KEY",), key_prefix="gsk_", key_page="https://console.groq.com/keys"),
@@ -69,6 +69,8 @@ def check_url(url: str) -> str:
         loopback = loopback or ipaddress.ip_address(host).is_loopback
     except ValueError:
         pass
+    if parsed.query or parsed.fragment:
+        raise AgentUnavailable("В адресе провайдера не должно быть параметров после ? или #. Ключ вводится отдельно")
     if not host or parsed.username or parsed.password or not (parsed.scheme == "https" or (parsed.scheme == "http" and loopback)):
         raise AgentUnavailable("Провайдер должен использовать HTTPS (HTTP разрешён только для localhost)")
     return url.rstrip("/")
@@ -84,9 +86,12 @@ def split_model(spec: str | None, base_url: str | None = None) -> tuple[Provider
     if provider is None:
         if base_url:
             return PROVIDERS["custom"], spec       # names like "vendor/model:free" contain a colon too
-        raise AgentUnavailable(f"Неизвестный провайдер в «{spec}». Формат провайдер:модель, провайдеры: {', '.join(PROVIDERS)}")
+        # The value is not repeated: a key pasted here by mistake would end up on the screen and in the journal.
+        raise AgentUnavailable(f"Неизвестный провайдер. Формат провайдер:модель, провайдеры: {', '.join(PROVIDERS)}")
     if not name.strip():
         raise AgentUnavailable(f"После {prefix}: нужно имя модели")
+    if provider.id == "openai" and base_url:
+        provider = PROVIDERS["custom"]             # a compatible server, which must not receive the OpenAI key
     return provider, name.strip()
 
 
@@ -127,8 +132,6 @@ def connect(model: str | None, base_url: str | None = None, api_key: str | None 
     if not url:
         raise AgentUnavailable(f"Для {provider.id}: нужен адрес в MARKETFORGE_BASE_URL")
     url = check_url(url)
-    if provider.id == "openai" and base_url:
-        provider = PROVIDERS["custom"]             # "openai:<model>" with an endpoint always meant a compatible server
     if not provider.needs_key:
         own = api_key if api_key and _owner(api_key) is None else None  # a cloud vendor's key has no business here
         return Connection(provider, name, url, own, "MARKETFORGE_API_KEY" if own else None)
@@ -195,7 +198,7 @@ def check_connection(connection: Connection, *, transport: httpx.BaseTransport |
                 if response.status_code != 200:
                     return _refusal(connection, response)
             response = client.get(f"{connection.url}/models", params=params)
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         if provider.id == "ollama":
             return Check(False, "unreachable", "Ollama не отвечает. Запусти её: OLLAMA_CONTEXT_LENGTH=32768 ollama serve")
         return Check(False, "unreachable", f"{provider.title}: нет связи с {urlparse(connection.url).hostname} ({type(exc).__name__}). Проверь интернет, VPN и адрес")

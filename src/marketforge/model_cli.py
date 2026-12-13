@@ -21,6 +21,7 @@ from marketforge.domain import AgentUnavailable
 from marketforge.tui_config import KEYRING_ACCOUNT, SERVICE_NAME, SecretStoreUnavailable, activate_user_settings, load_user_settings, save_user_settings
 
 SHOWN_MODELS = 25
+STORAGE = "системное хранилище"
 Checker = Callable[[Connection], Check]
 
 
@@ -45,35 +46,41 @@ def add_parser(commands) -> None:
     check.add_argument("--call", action="store_true", help="ещё и один короткий вызов модели с инструментом; тратит немного токенов")
 
 
-def _account(provider: Provider) -> str:
-    return f"{KEYRING_ACCOUNT}:{provider.id}"
+def _account(provider: Provider, base_url: str | None) -> str:
+    """Servers of your own are different owners, so each address has its own key."""
+    return f"{KEYRING_ACCOUNT}:{provider.id}" + (f":{check_url(base_url)}" if base_url else "")
 
 
-def _remembered(provider: Provider) -> str | None:
+def _remembered(provider: Provider, base_url: str | None) -> str | None:
     try:
-        return keyring.get_password(SERVICE_NAME, _account(provider))
+        return keyring.get_password(SERVICE_NAME, _account(provider, base_url))
     except Exception:  # backends raise their own types; a message may quote the stored item
         return None
 
 
-def _available_key(provider: Provider, saved: dict[str, str | None]) -> tuple[str | None, str | None]:
-    """A key for this provider that is already on this computer."""
+def _available_key(provider: Provider, base_url: str | None, saved: dict[str, str | None]) -> tuple[str | None, str | None]:
+    """A key for exactly this provider and address that is already on this computer."""
     own = next(((os.environ[name], name) for name in provider.key_vars if os.getenv(name)), None)
     if own:
         return own
-    if remembered := _remembered(provider):
-        return remembered, "системное хранилище"
-    # The terminal app keeps one key without a provider name: it belongs to the provider saved next to it.
-    if saved.get("api_key") and _saved_provider(saved) == provider:
-        return saved["api_key"], "системное хранилище"
+    if remembered := _remembered(provider, base_url):
+        return remembered, STORAGE
+    # The terminal app keeps one key without a provider name: it belongs to the provider and address saved next to it.
+    if saved.get("api_key") and _saved_place(saved) == (provider, base_url):
+        return saved["api_key"], STORAGE
     return None, None
 
 
-def _saved_provider(saved: dict[str, str | None]) -> Provider | None:
+def _place(model: str | None, base_url: str | None) -> tuple[Provider, str | None] | None:
+    """Provider and address: together they decide who receives a key."""
     try:
-        return split_model(saved.get("model"), saved.get("base_url"))[0]
+        return split_model(model, base_url)[0], check_url(base_url) if base_url else None
     except AgentUnavailable:
         return None
+
+
+def _saved_place(saved: dict[str, str | None]) -> tuple[Provider, str | None] | None:
+    return _place(saved.get("model"), saved.get("base_url"))
 
 
 def _load_saved() -> dict[str, str | None]:
@@ -86,13 +93,13 @@ def _load_saved() -> dict[str, str | None]:
 def save_choice(provider: Provider, model: str, base_url: str | None, key: str | None, key_source: str | None) -> None:
     """Save the choice. The previous provider's key is kept under its own name, so switching back does not ask again."""
     saved = _load_saved()
-    previous = _saved_provider(saved)
+    previous = _saved_place(saved)
     from_environment = key_source in provider.key_vars
     try:
-        if previous and saved.get("api_key") and not _remembered(previous):
-            keyring.set_password(SERVICE_NAME, _account(previous), saved["api_key"])
+        if previous and saved.get("api_key") and not _remembered(*previous):
+            keyring.set_password(SERVICE_NAME, _account(*previous), saved["api_key"])
         if key and not from_environment:
-            keyring.set_password(SERVICE_NAME, _account(provider), key)
+            keyring.set_password(SERVICE_NAME, _account(provider, base_url), key)
     except Exception:
         raise SecretStoreUnavailable("Не удалось сохранить ключ в системном хранилище учётных данных") from None
     # The active key is replaced together with the model, so it can never be sent to another provider.
@@ -101,11 +108,16 @@ def save_choice(provider: Provider, model: str, base_url: str | None, key: str |
     save_user_settings(model=f"{provider.id}:{model}", base_url=base_url or "")
 
 
+def _known_key(provider: Provider, saved: dict[str, str | None]) -> tuple[str | None, str | None]:
+    place = _saved_place(saved)
+    return _available_key(provider, place[1] if place and place[0] == provider else None, saved)
+
+
 def _pick_provider(ask: Callable[[str], str], saved: dict[str, str | None]) -> Provider:
     providers = list(PROVIDERS.values())
     print("Провайдеры:")
     for number, item in enumerate(providers, 1):
-        ready = "ключ не нужен" if not item.needs_key else "ключ есть" if _available_key(item, saved)[0] else "нужен ключ"
+        ready = "ключ не нужен" if not item.needs_key else "ключ есть" if _known_key(item, saved)[0] else "нужен ключ"
         print(f"  {number}. {item.title} · {ready}")
     while True:
         answer = ask("Номер или имя провайдера: ").strip()
@@ -151,7 +163,7 @@ def _set(args: argparse.Namespace, ask: Callable[[str], str], ask_secret: Callab
     if base_url:
         base_url = check_url(base_url)
 
-    key, source = _available_key(provider, saved)
+    key, source = _available_key(provider, base_url, saved)
     if args.key_stdin:
         key, source = check_key(provider, sys.stdin.readline()), None
     elif provider.needs_key and interactive:
@@ -162,12 +174,14 @@ def _set(args: argparse.Namespace, ask: Callable[[str], str], ask_secret: Callab
             typed = ask_secret("Ключ (ввод не виден): ").strip()
         if typed:
             key, source = check_key(provider, typed), None
+    if provider.needs_key and not key:
+        raise AgentUnavailable(f"Нет ключа для {provider.id}. Запусти команду в терминале и введи ключ или передай его через --key-stdin")
     # connect() repeats every rule the agent will apply later, so a choice that is saved is a choice that works.
     connection = connect(f"{provider.id}:{model or '?'}", base_url, key)
     if not model:
         listed = checker(replace(connection, model=""))
         if not listed.ok:
-            raise AgentUnavailable(listed.message)
+            raise AgentUnavailable(f"{listed.message}\nЕсли имя модели известно, укажи его сразу: marketforge-agent model set {provider.id}:<модель>")
         if not listed.models:
             raise AgentUnavailable("Моделей нет. Для Ollama сначала скачай модель: ollama pull <модель>")
         model = _pick_model(ask, listed.models)
@@ -195,15 +209,17 @@ def _list(provider_id: str | None, checker: Checker) -> int:
     saved = _load_saved()
     if provider_id is None:
         for item in PROVIDERS.values():
-            key, source = _available_key(item, saved)
-            print(f"{item.id:<11} {item.title} · ключ: {_where(item, key, source)}")
+            print(f"{item.id:<11} {item.title} · ключ: {_where(item, *_known_key(item, saved))}")
         return 0
     provider = PROVIDERS[provider_id]
-    active = os.getenv("MARKETFORGE_BASE_URL") or (saved.get("base_url") if _saved_provider(saved) == provider else None)
-    key, _ = _available_key(provider, saved)
-    if not key:
+    # An address and a key without a name count only when this very provider is the one in use.
+    from_env = _place(os.getenv("MARKETFORGE_MODEL"), os.getenv("MARKETFORGE_BASE_URL"))
+    current = from_env or _saved_place(saved)
+    base_url = current[1] if current and current[0] == provider else None
+    key, _ = _available_key(provider, base_url, saved)
+    if not key and from_env and from_env[0] == provider:
         key, _ = find_key(provider, os.getenv("MARKETFORGE_API_KEY"))
-    result = checker(replace(connect(f"{provider.id}:?", active if provider.own_endpoint else None, key), model=""))
+    result = checker(replace(connect(f"{provider.id}:?", base_url, key), model=""))
     print("\n".join(result.models) if result.ok else result.message)
     return 0 if result.ok else 1
 
@@ -213,7 +229,7 @@ def _call(settings: AgentSettings, model=None) -> str:
     from pydantic_ai import Agent, UsageLimits
 
     used: list[str] = []
-    agent = Agent(model or build_model(settings), instructions="Вызови инструмент ping и ответь одним словом.", retries=1)
+    agent = Agent(model or build_model(settings), instructions="Вызови инструмент ping и ответь одним словом.", retries=1, model_settings={"timeout": settings.timeout_seconds})
 
     @agent.tool_plain
     def ping() -> str:

@@ -114,6 +114,21 @@ def test_openrouter_key_is_checked_separately_from_its_public_model_list():
     assert check_connection(connect("openrouter:m", None, SECRET), transport=transport).code == "key_rejected"
 
 
+def test_openai_key_is_not_used_for_a_compatible_server(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", SECRET)
+    with pytest.raises(AgentUnavailable, match="MARKETFORGE_API_KEY"):
+        connect("openai:m", "https://api.example.test/v1")
+
+
+def test_a_key_pasted_as_a_model_or_inside_the_address_is_not_repeated():
+    with pytest.raises(AgentUnavailable) as error:
+        connect(SECRET)
+    assert SECRET not in str(error.value)
+    with pytest.raises(AgentUnavailable, match="не должно быть параметров") as error:
+        connect("custom:m", f"https://api.example.test/v1?key={SECRET}", "k")
+    assert SECRET not in str(error.value)
+
+
 def test_missing_model_is_named():
     transport, _ = answer(lambda request: httpx.Response(200, json={"data": [{"id": "qwen:latest"}]}))
     assert check_connection(connect("ollama:qwen"), transport=transport).ok

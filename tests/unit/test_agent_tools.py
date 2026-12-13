@@ -93,6 +93,16 @@ def test_price_scenarios_show_margin_and_required_volume(box):
     assert match.margin_pct == pytest.approx(47.81)
     assert match.required_volume_change_pct == pytest.approx(29.9)  # 3690 / 2840 - 1
     assert loss.unit_margin == -100 and loss.required_volume_change_pct is None
+    assert "29.9% больше штук" in match.meaning and "убыток" in loss.meaning
+    raised, same = box.calculate_price_scenarios([PriceScenarioInput(label="медиана", price=7490), PriceScenarioInput(label="как сейчас", price=6790)]).scenarios
+    assert "упадут не больше чем на 15.9%" in raised.meaning and "не меняется" in same.meaning
+
+
+def test_volume_is_not_calculated_when_the_current_price_already_loses_money(box):
+    with box._repo() as repo:
+        repo.save_business_profile(repo.get_business_profile().model_copy(update={"current_price": 3000.0}))
+    scenario = box.calculate_price_scenarios([PriceScenarioInput(label="выше себестоимости", price=3600)]).scenarios[0]
+    assert scenario.required_volume_change_pct is None and "не посчитано" in scenario.meaning
 
 
 def test_a_competitor_price_cannot_be_labelled_as_the_users_own(box):
