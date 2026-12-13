@@ -79,6 +79,8 @@ Problems found, each fixed with a regression test:
 - That journal showed a local model sending an empty `facts` list four times in a row. The field is now required in the schema, and the refusal shows what to add. The next run completed after one correction.
 - A second reading of this branch found more ways for a key to reach the wrong owner, all reproduced with fake keys first: the OpenAI key went to a server of your own given as `openai:` with an address; a key saved for one such server was offered to another; listing OpenAI models used an unrelated address from the environment. A key pasted instead of a model name was printed. Keys now belong to a provider and an address together.
 - Price scenarios returned a meaningless sales change when the current price was already below cost. Each scenario now also carries its meaning in words, written by code.
+- A local model invented a competitor, "Ullrich". Its invented price was refused, but the sentence "Ullrich did not change its price" reached the saved analysis with a real source attached. Names in Latin letters inside Russian titles, facts and calculations must now come from tool results. Replayed over the three saved answers of that model, the rule finds "Ullrich" and nothing else. English reports and names in Cyrillic are not checked.
+- The answer check named one mistake per attempt, and a run has only a few attempts. It now lists the wrong names and numbers of an answer together.
 
 For the terminal UI, not changed here:
 
@@ -87,8 +89,10 @@ For the terminal UI, not changed here:
 - `activate_user_settings()` mixes saved values into a model set in the environment. `marketforge.model_cli.use_saved_settings()` does not.
 - `check_connection(connect(model, base_url, key))` returns a ready message for the screen: wrong key, no network, no such model.
 
-Verified by running: 163 tests on macOS, Python 3.12; the real Anthropic, OpenAI, Google, OpenRouter, Groq and DeepSeek services refuse a wrong key and the reason is shown; `model check --call` with a local Ollama model (18 s); four full monitoring runs on the fictional market with the same model on a 24 GB Mac: two completed (578 s and 274 s), two in between ended as `invalid_output`, the last of them because of the empty `facts`. Each change was followed by a single run, so this is not a measured success rate.
+Verified by running: 165 tests on macOS, Python 3.12; the real Anthropic, OpenAI, Google, OpenRouter, Groq and DeepSeek services refuse a wrong key and the reason is shown; `model check --call` with a local Ollama model (18 s); six full monitoring runs on the fictional market with the same model on a 24 GB Mac. Three completed (578, 274 and 531 s), two ended as `invalid_output` before `facts` became required, and one was stopped on purpose when swap grew by 781 MB: the run kept its snapshot and reported `agent_unavailable`. The code changed between runs, so this is not a measured success rate, and no run was made after the name check was added.
 
-Known weakness: the checks prove that a number came from a tool, not that it is explained correctly. In the last run the model called a 15.9% change in required sales volume "revenue".
+Verified in clean environments: the suite on Python 3.11 and 3.13, before the name check was added (163 tests).
+
+Known weakness: the checks prove that a number or a name came from a tool, not that it is explained correctly. One answer called a 15.9% change in required sales volume "revenue"; price scenarios now carry their meaning in words to make this less likely.
 
 Not verified: any cloud model with a valid key, the credential storage with a real key, Windows.

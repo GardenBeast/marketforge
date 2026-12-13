@@ -26,7 +26,7 @@ from marketforge.storage import Repository
 from marketforge.workflows.compare import compare_with_baseline
 from marketforge.workflows.scan import run_market_scan as _scan
 
-from .grounding import numbers_in_data, ungrounded_numbers
+from .grounding import numbers_in_data, ungrounded_numbers, unknown_names, words_in_data
 from .state import AgentState, new_id, now_utc
 
 ConnectorFactory = Callable[[Repository], SourceConnector]
@@ -67,10 +67,12 @@ class RunSession:
     numbers: set[float] = field(default_factory=set)
     numbers_by_ref: dict[str, set[float]] = field(default_factory=dict)  # what each single source says
     profile_numbers: set[float] = field(default_factory=set)
+    words: set[str] = field(default_factory=set)
     queries: set[str] = field(default_factory=set)
 
     def absorb(self, data: Any) -> None:
         self.numbers |= numbers_in_data(data)
+        self.words |= words_in_data(data)
         self._collect_refs(data)
         self._link_numbers(data)
         if isinstance(data, dict) and "unit_cost" in data and "goals" in data:
@@ -467,16 +469,23 @@ class MarketToolbox:
         unseen = set(refs) - self.session.seen_evidence
         if unseen:
             raise InvalidInput(f"Эти evidence не открывались в этом запуске: {', '.join(sorted(unseen))}")
+        # All problems at once: an agent that hears about one mistake per attempt runs out of attempts.
+        problems = []
+        names = unknown_names([draft.title, *(claim.text for claim in (*draft.facts, *draft.calculations))], self.session.words)
+        if names:
+            problems.append(f"Этих имён нет ни в одном источнике: {', '.join(names)}. Назови компанию так, как её называет инструмент")
         bad = ungrounded_numbers([draft.title, *(claim.text for claim in draft.calculations)], self.session.numbers)
         if bad:
-            raise InvalidInput(f"Этих чисел не возвращал ни один инструмент: {', '.join(bad)}. Убери их или получи через инструмент расчёта")
+            problems.append(f"Этих чисел не возвращал ни один инструмент: {', '.join(bad)}. Убери их или получи через инструмент расчёта")
         for claim in draft.facts:
             with self._repo() as repo:
                 known = set().union(self.session.profile_numbers, *(numbers_in_data(item.payload) for item in repo.get_evidence(claim.evidence_refs)))
             known |= set().union(*(self.session.numbers_by_ref.get(ref, set()) for ref in claim.evidence_refs))
             bad = ungrounded_numbers([claim.text], known)
             if bad:
-                raise InvalidInput(f"Факт «{claim.text[:120]}»: чисел {', '.join(bad)} нет в его evidence_refs. Проверь, не перепутан ли конкурент; расчёты перенеси в calculations")
+                problems.append(f"Факт «{claim.text[:120]}»: чисел {', '.join(bad)} нет в его evidence_refs. Проверь, не перепутан ли конкурент; расчёты перенеси в calculations")
+        if problems:
+            raise InvalidInput("\n".join(problems))
 
     def store_analysis(self, draft: AnalysisDraft, *, question: str, provider: str) -> AgentAnalysis:
         self.check_draft(draft)

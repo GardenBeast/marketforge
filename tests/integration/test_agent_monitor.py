@@ -252,6 +252,24 @@ def test_empty_facts_are_sent_back_with_an_example_of_what_to_add(tmp_path):
     assert "facts" in AnalysisDraft.model_json_schema()["required"]
 
 
+def test_invented_competitor_and_all_wrong_numbers_are_reported_together(tmp_path):
+    db = tmp_path / "names.sqlite"
+    seed(db, watch=(NORDLINE,))
+    baseline, final = analysis_moves()
+
+    def invented(messages):
+        name, draft = final(messages)
+        refs = draft["facts"][0]["evidence_refs"]
+        texts = ("У Ullrich цена не изменилась.", "Nordline получил 777 отзывов.", "Ещё у Nordline 888 заказов.")
+        return name, {**draft, "facts": [{"text": text, "evidence_refs": refs} for text in texts]}
+
+    run = orchestrator(db, scripted(baseline, invented, final)).monitor("Что изменилось?")
+    assert run.status == "completed", run.error
+    (refused,) = [step.result_summary for step in AgentState(db).list_steps(run.id) if step.tool == "check_answer"]
+    assert all(part in refused for part in ("Ullrich", "777", "888")) and "имён" in refused
+    assert "Ullrich" not in " ".join(_analyses(db)[0].facts)
+
+
 def test_invented_number_in_the_title_is_rejected(tmp_path):
     db = tmp_path / "n.sqlite"
     seed(db, watch=(NORDLINE,))

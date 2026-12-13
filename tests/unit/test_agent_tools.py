@@ -4,7 +4,7 @@ import pytest
 from agent_helpers import NORDLINE, seed, synthetic_factory
 
 from marketforge.agent import MarketToolbox
-from marketforge.agent.grounding import numbers_in_data, ungrounded_numbers
+from marketforge.agent.grounding import numbers_in_data, ungrounded_numbers, unknown_names, words_in_data
 from marketforge.agent.tools import RunSession
 from marketforge.domain import BusinessProfile, InvalidInput, NoData, NotFound, Observation, Snapshot
 from marketforge.domain.agent_models import PriceScenarioInput
@@ -103,6 +103,13 @@ def test_volume_is_not_calculated_when_the_current_price_already_loses_money(box
         repo.save_business_profile(repo.get_business_profile().model_copy(update={"current_price": 3000.0}))
     scenario = box.calculate_price_scenarios([PriceScenarioInput(label="выше себестоимости", price=3600)]).scenarios[0]
     assert scenario.required_volume_change_pct is None and "не посчитано" in scenario.meaning
+
+
+def test_names_come_from_tools_and_not_from_the_agents_own_labels():
+    known = words_in_data({"entity_name": "Nordline — куртки Arctic", "label": "как у Ullrich", "url": "https://velora.invalid/"})
+    assert unknown_names(["Nordline снизил цену на Arctic, а Velora нет [ev:sim:Boreal:day0:1]"], known) == []
+    assert unknown_names(["У Ullrich без изменений"], known) == ["Ullrich"]
+    assert unknown_names(["Women's Winter Jackets at Nordline are cheaper"], known) == []
 
 
 def test_a_competitor_price_cannot_be_labelled_as_the_users_own(box):

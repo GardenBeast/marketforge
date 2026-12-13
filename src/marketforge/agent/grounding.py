@@ -1,4 +1,4 @@
-"""Deterministic check that numbers in the agent's facts came from tools, not from the LLM."""
+"""Deterministic check that numbers and names in the agent's facts came from tools, not from the LLM."""
 
 from __future__ import annotations
 
@@ -49,3 +49,26 @@ def ungrounded_numbers(texts: Iterable[str], known: set[float]) -> list[str]:
                 continue
             bad.append(token)
     return list(dict.fromkeys(bad))
+
+
+_WRITTEN_BY_AGENT = {"label", "reason", "query"}  # a tool only repeats these, so they prove nothing
+
+
+def words_in_data(data: Any) -> set[str]:
+    """Every Latin word a tool returned, in lower case."""
+    if isinstance(data, str):
+        return {word.lower() for word in re.findall(r"[A-Za-z]{3,}", data)}
+    if isinstance(data, dict):
+        return set().union(*(words_in_data(value) for key, value in data.items() if key not in _WRITTEN_BY_AGENT))
+    if isinstance(data, (list, tuple, set)):
+        return set().union(*(words_in_data(value) for value in data))
+    return set()
+
+
+def unknown_names(texts: Iterable[str], known: set[str]) -> list[str]:
+    """Latin names inside Russian text that no tool returned, for example an invented competitor.
+
+    English text and names in Cyrillic are not checked: there a capital letter does not single out a name.
+    """
+    names = [name for text in texts if re.search("[а-яё]", text, re.I) for name in re.findall(r"\b[A-Z][a-z]{2,}\b", _REFS.sub(" ", text))]
+    return [name for name in dict.fromkeys(names) if name.lower() not in known]
